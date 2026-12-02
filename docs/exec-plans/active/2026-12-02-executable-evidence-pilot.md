@@ -1,7 +1,7 @@
 # Executable evidence documents for execution plans (showboat pilot)
 
 Issue: #337
-Status: IMPLEMENTING
+Status: BLOCKED_EVIDENCE
 Owner: agent
 Started: 2026-12-02
 Last checkpoint: 2026-12-02
@@ -90,7 +90,9 @@ Rust/Python CI, and never under `pull_request_target`.
 - [x] 4. Negative tamper test recorded in Evidence log (exit 1, diff).
 - [x] 5. Pilot document linked from the Verification matrix;
       docs/agents/workflow.md updated with the opt-in format and scope limits.
-- [ ] 6. Open PR with Goal G-00 / MAINTENANCE; obtain required checks at head.
+- [x] 6. PR #338 opened with Goal G-00 / MAINTENANCE (head be0f75f, then 27c232f).
+- [ ] 7. Obtain required checks and Executable evidence verify at the final head
+      once GitHub Actions recovers; record run URLs.
 
 ## Verification matrix
 
@@ -132,6 +134,16 @@ declared-vs-truth gap stays a documented limitation.
   blocks (validator self-tests normalized; negative metadata rejection); local
   `showboat verify` exit 0. Determinism note: the raw `Ran N tests in X.XXXs`
   line is normalized with `sed` to `in <time>s` because the duration varies.
+- 2026-12-02: push via HTTPS with `gh auth git-credential` after the maintainer
+  added the `workflow` scope (SSH was rejected by the sandbox; the first HTTPS
+  push was rejected for missing `workflow` scope). PR #338 opened at head
+  be0f75f56ce015967f3d51cc96046e83adb48b8c; empty commit 27c232f pushed to
+  re-emit `pull_request`.
+- 2026-12-02: `gh api .../actions/runs?head_sha=<both heads>` -> 0 runs for
+  each. Actions permissions enabled, workflows active, PR not cross-repository.
+  https://www.githubstatus.com/api/v2/components.json -> Actions
+  `major_outage`, Webhooks `degraded_performance`. Evidence for the final head
+  is therefore UNASSESSED; status set to BLOCKED_EVIDENCE, not COMPLETED.
 - 2026-12-02: maintainer decision -> option A (approve opt-in pilot) recorded in
   Issue #337; ADR 0012 Status set to Accepted.
 
@@ -145,15 +157,17 @@ until slice 2 records the installed version in a workflow run.
 
 ## Resume from here
 
-Run `git status --short` and confirm only
-docs/adr/0012-executable-evidence-documents.md and this plan are untracked;
-then present both drafts to the maintainer for the ADR 0012 decision gate.
-Blocker: maintainer approval and a real Issue number are required before any
-implementation edit.
+Run `gh api "repos/pkking/ezwallpaper/actions/runs?head_sha=<final head SHA>" --jq .total_count`.
+Expected: a `CI` run and an `Executable evidence` run for the head. If still 0
+and https://www.githubstatus.com reports Actions as operational, push an empty
+commit to agent/showboat-evidence-pilot-337 to re-emit `pull_request`. Then
+record both run URLs in the Completion section and the PR verification table.
+Blocker: GitHub Actions major outage on 2026-12-02 (no run created for head
+be0f75f56ce015967f3d51cc96046e83adb48b8c or 27c232f0809d21d93ff4b0279b22bf2a2c72045d).
 
 ## Completion
 
-Final commit: pending
-CI run: pending
+Final commit: pending (branch head 27c232f0809d21d93ff4b0279b22bf2a2c72045d, unverified)
+CI run: pending (none created; GitHub Actions major outage 2026-12-02)
 E2E artifact: pending or not applicable
 Remaining unassessed items: pending
