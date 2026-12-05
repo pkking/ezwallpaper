@@ -927,24 +927,17 @@ mod batch_budget_cli_tests {
         .expect("positive batch budget");
         assert_eq!(bounded.max_batch_download_bytes, Some(500_000_000));
         assert!(validate_batch_budget_context(&bounded).is_ok());
-        assert!(Args::try_parse_from([
-            "ezwallpaper",
-            "--max-batch-download-bytes",
-            "0",
-            "fetch",
-        ])
-        .is_err());
+        assert!(
+            Args::try_parse_from(["ezwallpaper", "--max-batch-download-bytes", "0", "fetch",])
+                .is_err()
+        );
     }
 
     #[test]
     fn batch_budget_is_rejected_outside_acquisition() {
-        let args = Args::try_parse_from([
-            "ezwallpaper",
-            "--max-batch-download-bytes",
-            "100",
-            "doctor",
-        ])
-        .expect("parse before context validation");
+        let args =
+            Args::try_parse_from(["ezwallpaper", "--max-batch-download-bytes", "100", "doctor"])
+                .expect("parse before context validation");
         assert!(validate_batch_budget_context(&args).is_err());
         let legacy = Args::try_parse_from([
             "ezwallpaper",
