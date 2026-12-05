@@ -60,10 +60,9 @@ re-executes every code block and diffs actual vs recorded output, plus
    outside this format. An evidence document may only support reproducible
    FACT claims for offline checks; it must never silently elevate an
    UNASSESSED item (goal-gates.md state vocabulary applies unchanged).
-6. The curation weakness is accepted and documented: `showboat pop` can remove
-   failed entries, so verify proves that **what is shown reproduces**, not
-   that **nothing was hidden**. CI-side verify guards output truth; human
-   review continues to guard selection honesty.
+6. The honesty weakness is accepted and documented: verify proves that **what
+   is shown reproduces**, not that **nothing was hidden or invented**. No
+   machinery is added for it; see "Accepted limitation" under Consequences.
 7. The tool is version-pinned in CI to PyPI release `0.6.1` (never `@latest`
    or floating tags). The pinned artifact is installed from PyPI at run time;
    its wheel digest is recorded in the implementing plan's Evidence log.
@@ -87,6 +86,23 @@ re-executes every code block and diffs actual vs recorded output, plus
   concurrently open PR workflow and touch the admin Ruleset before pilot data
   exists.
 
+Surveyed alternatives (2026-12-05, by reading each project's own documentation;
+not an exhaustive market scan): `runkids/mdproof` asserts on exit code, regex,
+`jq` and snapshots and is closer to this use case, but was at v0.0.9, last
+pushed 2026-04, and defaults to a Docker sandbox; `docattest/docattest` checks
+that values stated in prose match code, which is a different question from
+whether a command's output reproduces, and was a pre-release project created
+2026-11; `pawamoy/markdown-exec` executes blocks to render a documentation
+site rather than to fail a build on changed output. Simon Willison's
+`simonw/rodney` is a companion (browser automation for screenshots), not a
+substitute; he describes Jupyter/marimo notebooks as a "much thinner, less
+feature-rich alternative" that cannot build a document one section at a time
+and that only runs Python. Agent benchmarks (SWE-bench, Terminal-Bench,
+inspect_ai) answer a different question — scoring a model or harness — and are
+not evidence for a single PR. A hand-written runner was reconsidered and still
+deferred: this decision is about a replayable artifact format, not about
+re-implementing execution.
+
 ## Consequences
 
 Positive: evidence-log lines for offline checks become re-executable and
@@ -98,11 +114,31 @@ locally with one command.
 Negative/costs: a new external tool dependency (Go binary shipped as PyPI
 wheels) enters the governance pipeline and must be pinned and reviewed;
 authors must learn the determinism discipline (normalization, no network);
-non-deterministic outputs require exclusion or normalization; curation via
-`pop` remains possible; and the check is not tamper-proof against a PR that
-edits its own workflow — the same trust boundary already documented in
-docs/agents/github-merge-gates.md, still mitigated by read-only
-`pull_request` triggers, the admin Ruleset and human review.
+non-deterministic outputs require exclusion or normalization; and the check is
+not tamper-proof against a PR that edits its own workflow — the same trust
+boundary already documented in docs/agents/github-merge-gates.md, still
+mitigated by read-only `pull_request` triggers, the admin Ruleset and human
+review.
+
+### Accepted limitation: verify proves reproduction, not honesty
+
+`showboat verify` proves that what the document shows reproduces. It does not
+prove that nothing was hidden or invented. Three paths remain: `showboat pop`
+removes a failed entry; an author may edit the Markdown directly, which the
+upstream maintainer has observed in practice and which remains open as
+[simonw/showboat#12](https://github.com/simonw/showboat/issues/12); and a
+command plus its output can be replaced together, so the command itself is
+fake.
+
+This ADR deliberately does not add machinery for those paths. The residual
+cost is borne by inspection rather than infrastructure: commands and outputs
+appear in the reviewed diff, a fabricated command is usually self-evident, and
+the checks that CI also runs independently remain authoritative. Most pilot
+evidence duplicates an existing CI job, so CI at the head SHA is the real
+assertion and the document is a replayable convenience. Documenting the limit
+is preferred over an external receiver (`SHOWBOAT_REMOTE_URL`) or a signature
+scheme, both of which would add a service or a protocol for a threat the
+review process already covers.
 
 ## Implementation status
 
