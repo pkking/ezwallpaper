@@ -1,7 +1,7 @@
 # Executable evidence documents for execution plans (showboat pilot)
 
 Issue: #337
-Status: BLOCKED_EVIDENCE
+Status: VERIFYING
 Owner: agent
 Started: 2026-12-02
 Last checkpoint: 2026-12-02
@@ -70,13 +70,14 @@ Rust/Python CI, and never under `pull_request_target`.
 
 - [x] ADR 0012 approved by the human maintainer (dependency/toolchain decision).
 - [x] A real open Issue replaces #TBD in the ADR, this plan and the PR (Issue #337).
-- [ ] Workflow `.github/workflows/evidence.yml` runs `showboat verify` on
-      changed evidence documents with an exact pinned version.
-- [ ] One pilot evidence document for an existing offline check verifies
-      locally and at the PR head SHA in CI.
-- [ ] Negative test: tampering a recorded output makes `showboat verify` exit
-      non-zero (recorded in Evidence log).
-- [ ] Validator self-tests and all four required checks pass at final head.
+- [x] Workflow `.github/workflows/evidence.yml` runs `showboat verify` on
+      changed evidence documents with an exact pinned version (run 46931272007).
+- [x] One pilot evidence document for an existing offline check verifies
+      locally and at head 683a9a1 in CI (run 46931272007, job 143640260958).
+- [x] Negative test: tampering a recorded output makes `showboat verify` exit
+      non-zero (local probe and local replay of the workflow step logic).
+- [ ] Validator self-tests and all four required checks pass at final head
+      (passed at 683a9a1; final head pending after the logging fix).
 - [ ] Ruleset promotion explicitly deferred to a later human decision.
 
 ## Implementation slices
@@ -98,12 +99,12 @@ Rust/Python CI, and never under `pull_request_target`.
 
 | Scope | Command / gate | Expected evidence | Status |
 |---|---|---|---|
-| Plan integrity | CI `Agent plan integrity` | success at PR head | pending |
-| Validator self-tests | `python3 -m unittest discover -s tests -p 'test_agent_plan.py'` | 29 tests OK | pending |
-| Evidence verify (positive) | `showboat verify docs/exec-plans/evidence/2026-12-02-executable-evidence-pilot.md` | exit 0, no diff | local exit 0 at 7b3999c7 + pilot files; CI pending |
-| Evidence verify (negative) | edit one recorded output line, re-run verify | exit 1 with expected/actual diff | local exit 1 (probe); CI pending |
-| Diagram sync | `Architecture diagram: unchanged - <reason>` + ADR `Diagram impact: none - <reason>` | validator `_specific_reason` passes | pending |
-| Required checks | Rust quality; Rust tests and CLI smoke | success at PR head | pending |
+| Plan integrity | CI `Agent plan integrity` | success at PR head | success at 683a9a1 |
+| Validator self-tests | `python3 -m unittest discover -s tests -p 'test_agent_plan.py'` | 29 tests OK | OK (local and CI) |
+| Evidence verify (positive) | `showboat verify docs/exec-plans/evidence/2026-12-02-executable-evidence-pilot.md` | exit 0, no diff | success at 683a9a1 (run 46931272007) |
+| Evidence verify (negative) | edit one recorded output line, re-run verify | exit 1 with expected/actual diff | local exit 1 (probe and step-logic replay) |
+| Diagram sync | `Architecture diagram: unchanged - <reason>` + ADR `Diagram impact: none - <reason>` | validator `_specific_reason` passes | success (CI Agent plan integrity at 683a9a1) |
+| Required checks | Rust quality; Rust tests and CLI smoke | success at PR head | success at 683a9a1 |
 
 ## Decision gates
 
@@ -144,6 +145,15 @@ declared-vs-truth gap stays a documented limitation.
   https://www.githubstatus.com/api/v2/components.json -> Actions
   `major_outage`, Webhooks `degraded_performance`. Evidence for the final head
   is therefore UNASSESSED; status set to BLOCKED_EVIDENCE, not COMPLETED.
+- 2026-12-05: Actions recovered (githubstatus: Actions operational).
+  https://github.com/pkking/ezwallpaper/actions/runs/46931271971 (CI) and
+  https://github.com/pkking/ezwallpaper/actions/runs/46931272007 (Executable
+  evidence) both completed/success at 683a9a1. Four required checks success;
+  advisory job installed showboat-0.6.1 and ran `showboat verify` on one
+  document. Observation: the verify group was empty because showboat prints
+  nothing on success; a local marker test confirmed verify re-executes blocks
+  (0 bytes stdout, marker file created). The job now logs the block count and
+  exit code so an empty log can no longer be mistaken for a skipped run.
 - 2026-12-02: maintainer decision -> option A (approve opt-in pilot) recorded in
   Issue #337; ADR 0012 Status set to Accepted.
 
@@ -157,17 +167,15 @@ until slice 2 records the installed version in a workflow run.
 
 ## Resume from here
 
-Run `gh api "repos/pkking/ezwallpaper/actions/runs?head_sha=<final head SHA>" --jq .total_count`.
-Expected: a `CI` run and an `Executable evidence` run for the head. If still 0
-and https://www.githubstatus.com reports Actions as operational, push an empty
-commit to agent/showboat-evidence-pilot-337 to re-emit `pull_request`. Then
-record both run URLs in the Completion section and the PR verification table.
-Blocker: GitHub Actions major outage on 2026-12-02 (no run created for head
-be0f75f56ce015967f3d51cc96046e83adb48b8c or 27c232f0809d21d93ff4b0279b22bf2a2c72045d).
+Push the logging fix on agent/showboat-evidence-pilot-337, then run
+`gh pr checks 338`. Expected: all checks success at the new head, and the
+`Executable evidence verify` log contains `verify OK: ... (2 blocks
+re-executed, exit 0)`. Then record the new head and run URLs in Completion and
+the PR verification table. Blocker: none; the 2026-12-02 Actions outage is over.
 
 ## Completion
 
-Final commit: pending (branch head 27c232f0809d21d93ff4b0279b22bf2a2c72045d, unverified)
-CI run: pending (none created; GitHub Actions major outage 2026-12-02)
+Final commit: pending (683a9a1 verified; logging fix head pending)
+CI run: https://github.com/pkking/ezwallpaper/actions/runs/46931271971 and https://github.com/pkking/ezwallpaper/actions/runs/46931272007 at 683a9a1 (success)
 E2E artifact: pending or not applicable
 Remaining unassessed items: pending

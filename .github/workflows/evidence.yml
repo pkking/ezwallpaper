@@ -61,11 +61,20 @@ jobs:
           status=0
           while IFS= read -r doc; do
             [ -n "$doc" ] || continue
-            echo "::group::showboat verify $doc"
-            if ! showboat verify "$doc"; then
-              echo "::error file=$doc::showboat verify failed: recorded output does not reproduce"
+            # showboat verify is silent on success, so log what was checked:
+            # the document, its executable block count and the exit code.
+            blocks=$(grep -c '^```output$' "$doc" || true)
+            echo "::group::showboat verify $doc ($blocks executable blocks)"
+            if showboat verify "$doc"; then
+              echo "verify OK: $doc ($blocks blocks re-executed, exit 0)"
+            else
+              code=$?
+              echo "::error file=$doc::showboat verify failed (exit $code): recorded output does not reproduce"
               status=1
             fi
             echo "::endgroup::"
           done <<< "$FILES"
+          if [ "$status" -eq 0 ]; then
+            echo "All changed evidence documents verified."
+          fi
           exit "$status"
