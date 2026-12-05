@@ -1,7 +1,7 @@
 # Executable evidence documents for execution plans (showboat pilot)
 
 Issue: #337
-Status: VERIFYING
+Status: READY_FOR_REVIEW
 Owner: agent
 Started: 2026-12-02
 Last checkpoint: 2026-12-02
@@ -76,8 +76,8 @@ Rust/Python CI, and never under `pull_request_target`.
       locally and at head 683a9a1 in CI (run 46931272007, job 143640260958).
 - [x] Negative test: tampering a recorded output makes `showboat verify` exit
       non-zero (local probe and local replay of the workflow step logic).
-- [ ] Validator self-tests and all four required checks pass at final head
-      (passed at 683a9a1; final head pending after the logging fix).
+- [x] Validator self-tests and all four required checks pass at final head
+      ebd4cf0337e78d3f8ebc611d1b37d4f64dbce0a3 (run 47537123637).
 - [ ] Ruleset promotion explicitly deferred to a later human decision.
 
 ## Implementation slices
@@ -92,19 +92,19 @@ Rust/Python CI, and never under `pull_request_target`.
 - [x] 5. Pilot document linked from the Verification matrix;
       docs/agents/workflow.md updated with the opt-in format and scope limits.
 - [x] 6. PR #338 opened with Goal G-00 / MAINTENANCE (head be0f75f, then 27c232f).
-- [ ] 7. Obtain required checks and Executable evidence verify at the final head
-      once GitHub Actions recovers; record run URLs.
+- [x] 7. Required checks and Executable evidence verify obtained at final head
+      ebd4cf03 (runs 47537123637 and 47537123630); URLs recorded.
 
 ## Verification matrix
 
 | Scope | Command / gate | Expected evidence | Status |
 |---|---|---|---|
-| Plan integrity | CI `Agent plan integrity` | success at PR head | success at 683a9a1 |
+| Plan integrity | CI `Agent plan integrity` | success at PR head | success at ebd4cf03 (run 47537123637) |
 | Validator self-tests | `python3 -m unittest discover -s tests -p 'test_agent_plan.py'` | 29 tests OK | OK (local and CI) |
-| Evidence verify (positive) | `showboat verify docs/exec-plans/evidence/2026-12-02-executable-evidence-pilot.md` | exit 0, no diff | success at 683a9a1 (run 46931272007) |
+| Evidence verify (positive) | `showboat verify docs/exec-plans/evidence/2026-12-02-executable-evidence-pilot.md` | exit 0, no diff | success at ebd4cf03 (run 47537123630) |
 | Evidence verify (negative) | edit one recorded output line, re-run verify | exit 1 with expected/actual diff | local exit 1 (probe and step-logic replay) |
-| Diagram sync | `Architecture diagram: unchanged - <reason>` + ADR `Diagram impact: none - <reason>` | validator `_specific_reason` passes | success (CI Agent plan integrity at 683a9a1) |
-| Required checks | Rust quality; Rust tests and CLI smoke | success at PR head | success at 683a9a1 |
+| Diagram sync | `Architecture diagram: unchanged - <reason>` + ADR `Diagram impact: none - <reason>` | validator `_specific_reason` passes | success (CI Agent plan integrity at ebd4cf03) |
+| Required checks | Rust quality; Rust tests and CLI smoke | success at PR head | success at ebd4cf03 (run 47537123637) |
 
 ## Decision gates
 
@@ -154,6 +154,11 @@ declared-vs-truth gap stays a documented limitation.
   nothing on success; a local marker test confirmed verify re-executes blocks
   (0 bytes stdout, marker file created). The job now logs the block count and
   exit code so an empty log can no longer be mistaken for a skipped run.
+- 2026-12-05: final head ebd4cf0337e78d3f8ebc611d1b37d4f64dbce0a3 (logging fix).
+  https://github.com/pkking/ezwallpaper/actions/runs/47537123637 (CI) and
+  https://github.com/pkking/ezwallpaper/actions/runs/47537123630 (Executable
+  evidence) completed/success. Required checks success; advisory log shows
+  `verify OK: ... (2 blocks re-executed, exit 0)`. Status READY_FOR_REVIEW.
 - 2026-12-02: maintainer decision -> option A (approve opt-in pilot) recorded in
   Issue #337; ADR 0012 Status set to Accepted.
 
@@ -167,15 +172,14 @@ until slice 2 records the installed version in a workflow run.
 
 ## Resume from here
 
-Push the logging fix on agent/showboat-evidence-pilot-337, then run
-`gh pr checks 338`. Expected: all checks success at the new head, and the
-`Executable evidence verify` log contains `verify OK: ... (2 blocks
-re-executed, exit 0)`. Then record the new head and run URLs in Completion and
-the PR verification table. Blocker: none; the 2026-12-02 Actions outage is over.
+A maintainer reviews and merges PR #338 at head
+ebd4cf0337e78d3f8ebc611d1b37d4f64dbce0a3, where mergeState is CLEAN and all
+checks pass. After merge, archive this plan to completed/ in a MAINTENANCE PR
+and close Issue #337 only after that PR merges. Blocker: none.
 
 ## Completion
 
-Final commit: pending (683a9a1 verified; logging fix head pending)
-CI run: https://github.com/pkking/ezwallpaper/actions/runs/46931271971 and https://github.com/pkking/ezwallpaper/actions/runs/46931272007 at 683a9a1 (success)
-E2E artifact: pending or not applicable
-Remaining unassessed items: pending
+Final commit: ebd4cf0337e78d3f8ebc611d1b37d4f64dbce0a3
+CI run: https://github.com/pkking/ezwallpaper/actions/runs/47537123637 (CI) and https://github.com/pkking/ezwallpaper/actions/runs/47537123630 (Executable evidence), both success at ebd4cf03
+E2E artifact: not applicable (governance-only change; no desktop or CLI behaviour)
+Remaining unassessed items: adoption by future PRs; Ruleset promotion is a separate human decision
