@@ -1,10 +1,10 @@
 # Executable evidence documents for execution plans (showboat pilot)
 
 Issue: #337
-Status: READY_FOR_REVIEW
+Status: COMPLETED
 Owner: agent
 Started: 2026-12-02
-Last checkpoint: 2026-12-02
+Last checkpoint: 2026-12-05
 
 ## Objective
 
@@ -78,12 +78,12 @@ Rust/Python CI, and never under `pull_request_target`.
       non-zero (local probe and local replay of the workflow step logic).
 - [x] Validator self-tests and all four required checks pass at final head
       ebd4cf0337e78d3f8ebc611d1b37d4f64dbce0a3 (run 47537123637).
-- [ ] Ruleset promotion explicitly deferred to a later human decision.
+- [x] Ruleset promotion explicitly deferred to a later human decision (ADR 0012, item 8).
 
 ## Implementation slices
 
 - [x] 1. Create Issue #337; replace #TBD; ADR 0012 approved (option A, 2026-12-02).
-- [ ] 2. Add pinned install step and `.github/workflows/evidence.yml`
+- [x] 2. Added pinned install step and `.github/workflows/evidence.yml`
       (paths-filtered, read-only, advisory).
 - [x] 3. Pilot evidence document authored (positive self-test block with time
       normalized to `<time>`; negative block asserts a metadata-less PR body is
@@ -154,6 +154,11 @@ declared-vs-truth gap stays a documented limitation.
   nothing on success; a local marker test confirmed verify re-executes blocks
   (0 bytes stdout, marker file created). The job now logs the block count and
   exit code so an empty log can no longer be mistaken for a skipped run.
+- 2026-12-05: documentation revision 71734aac5fbbce0dee397902dbac379d4cdd6d3f
+  recorded the verify honesty limitation and the surveyed alternatives;
+  https://github.com/pkking/ezwallpaper/actions/runs/47549921325 (CI) and
+  https://github.com/pkking/ezwallpaper/actions/runs/47549921322 (Executable
+  evidence) success. Merged as 8d54172 by squash; plan archived.
 - 2026-12-05: final head ebd4cf0337e78d3f8ebc611d1b37d4f64dbce0a3 (logging fix).
   https://github.com/pkking/ezwallpaper/actions/runs/47537123637 (CI) and
   https://github.com/pkking/ezwallpaper/actions/runs/47537123630 (Executable
@@ -179,7 +184,7 @@ and close Issue #337 only after that PR merges. Blocker: none.
 
 ## Completion
 
-Final commit: ebd4cf0337e78d3f8ebc611d1b37d4f64dbce0a3
-CI run: https://github.com/pkking/ezwallpaper/actions/runs/47537123637 (CI) and https://github.com/pkking/ezwallpaper/actions/runs/47537123630 (Executable evidence), both success at ebd4cf03
+Final commit: 8d54172 (squash merge of PR #338; verified head 71734aac5fbbce0dee397902dbac379d4cdd6d3f)
+CI run: https://github.com/pkking/ezwallpaper/actions/runs/47549921325 (CI) and https://github.com/pkking/ezwallpaper/actions/runs/47549921322 (Executable evidence), both success at 71734aa
 E2E artifact: not applicable (governance-only change; no desktop or CLI behaviour)
-Remaining unassessed items: adoption by future PRs; Ruleset promotion is a separate human decision
+Remaining unassessed items: adoption by future PRs; Ruleset promotion of the advisory job remains a separate human decision; tamper resistance against a PR that edits both a command and its output is documented as an accepted limitation in ADR 0012
