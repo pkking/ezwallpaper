@@ -60,3 +60,10 @@ Request a decision only when user-visible CLI/API semantics, security, permanent
 ## If interrupted
 
 The plan's Resume from here must be executable by an unfamiliar agent without chat history, local scratch files or credentials. Include next command/action, expected result and current blocker.
+
+## Executable evidence documents (opt-in, ADR 0012)
+
+- Deterministic offline checks may be recorded as a showboat document at `docs/exec-plans/evidence/<work-id>.md`, linked from the plan's Verification matrix. Re-run with `showboat verify <document>`; any output diff exits non-zero.
+- The advisory `Executable evidence verify` CI job runs only when a PR changes `docs/exec-plans/evidence/**`. It is not a required status check and does not replace CI run URLs, goal-gate states or the plan file.
+- Every code block must be offline, deterministic and credential-free. Normalize unstable output such as durations. Physical, compositor, network and hardware evidence must not use this format.
+- A verifying document proves that what is shown reproduces, not that nothing was hidden or invented: `showboat pop` can remove a failed entry and the Markdown can be edited directly. No machinery covers this; commands and outputs are visible in the reviewed diff, and checks that CI also runs independently stay authoritative.
