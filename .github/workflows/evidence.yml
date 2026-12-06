@@ -1,0 +1,80 @@
+name: Executable evidence
+
+# Advisory, opt-in verification of showboat evidence documents
+# (docs/adr/0012-executable-evidence-documents.md, Issue #337).
+#
+# This job is NOT in the administrator Ruleset's required status checks. It
+# runs only when a PR changes docs/exec-plans/evidence/** and re-executes every
+# code block in the changed documents, failing on any output diff. It uses the
+# same read-only pull_request trigger as ci.yml and never pull_request_target:
+# `showboat verify` executes code blocks authored by the PR, so the existing
+# trust boundary in docs/agents/github-merge-gates.md applies unchanged.
+
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - "docs/exec-plans/evidence/**"
+      - ".github/workflows/evidence.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Executable evidence verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install pinned showboat
+        run: python3 -m pip install --disable-pip-version-check "showboat==0.6.1"
+      - name: Record installed version
+        run: showboat --version
+      - name: List evidence documents changed by this PR
+        id: list
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "$BASE_SHA"...HEAD -- 'docs/exec-plans/evidence/*.md')
+          printf 'count=%s\n' "${#files[@]}" >> "$GITHUB_OUTPUT"
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No evidence documents changed."
+          else
+            printf '%s\n' "${files[@]}"
+            printf 'files<<EOF\n%s\nEOF\n' "$(printf '%s\n' "${files[@]}")" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Verify changed evidence documents
+        if: steps.list.outputs.count != '0'
+        env:
+          FILES: ${{ steps.list.outputs.files }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          while IFS= read -r doc; do
+            [ -n "$doc" ] || continue
+            # showboat verify is silent on success, so log what was checked:
+            # the document, its executable block count and the exit code.
+            blocks=$(grep -c '^```output$' "$doc" || true)
+            echo "::group::showboat verify $doc ($blocks executable blocks)"
+            if showboat verify "$doc"; then
+              echo "verify OK: $doc ($blocks blocks re-executed, exit 0)"
+            else
+              code=$?
+              echo "::error file=$doc::showboat verify failed (exit $code): recorded output does not reproduce"
+              status=1
+            fi
+            echo "::endgroup::"
+          done <<< "$FILES"
+          if [ "$status" -eq 0 ]; then
+            echo "All changed evidence documents verified."
+          fi
+          exit "$status"
