@@ -1,4 +1,4 @@
-# ADR 0012: Owned-store admission and reference-aware retention
+# ADR 0013: Owned-store admission and reference-aware retention
 
 Status: Proposed
 Date: 2026-11-26
