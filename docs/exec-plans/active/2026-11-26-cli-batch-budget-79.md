@@ -66,6 +66,8 @@ No quota/GC schema or changed defaults; ADR required separately for #57.
 ## Evidence log
 
 - 2026-11-26: inspected current master provider and CLI source; stable release published; #334 and #331 merged. No local Rust execution. CLI wiring, documentation and offline test source committed; CI pending.
+- 2026-12-05: `cargo fmt --check` at head d9646e0 reported two diffs in `src/main.rs` (batch budget tests), failing `Rust quality`. Ran `cargo fmt`; the resulting change only collapses two `Args::try_parse_from` array literals, with identical arguments and assertions. Local `cargo test` could not run because the workspace cargo registry is read-only, so CI at the new head is the verification path. Local `cargo fmt --check` now clean. Removed the `Cargo.lock` cargo generated, since the repository intentionally has none.
+- 2026-12-05: head c84194f -> `Rust quality` success; `Agent plan integrity` failed because the formatting commit did not touch this plan. This entry exists so the PR's diff carries its own plan update, as the validator requires.
 
 ## Deviations and discoveries
 
@@ -73,7 +75,9 @@ Core batch cap is already implemented; only expose it, not reimplement streaming
 
 ## Resume from here
 
-Inspect exact PR-head CI; fix any failures before merging.
+Run `gh pr checks 335` after the head that includes this plan edit. Every check
+must be success; then the maintainer reviews and merges PR #335. Blocker: none
+known; the prior `Rust quality` failure was formatting only and is fixed.
 
 ## Completion
 
