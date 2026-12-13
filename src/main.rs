@@ -1,9 +1,9 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use ezwallpaper_core::{
-    derive_image, probe_image, BingProvider, DerivedFormat, FitMode, GetImgUrl, Orientation,
-    PexelProvider, StoreInventory, WallhavenProvider, WallpaperAsset, WallpaperManager,
-    WallpaperManifest, WallpaperStore,
+    derive_image, probe_image, store::EvictionPolicy, store::StorePolicy, BingProvider,
+    DerivedFormat, FitMode, GetImgUrl, Orientation, PexelProvider, StoreInventory,
+    WallhavenProvider, WallpaperAsset, WallpaperManager, WallpaperManifest, WallpaperStore,
 };
 use log::debug;
 use std::path::PathBuf;
@@ -240,11 +240,49 @@ enum StoreOperation {
         json: bool,
     },
     /// Copy a local wallpaper into the content-addressable store.
+    ///
+    /// Honours the opt-in policy: when the store is full, least-recently-used
+    /// unpinned entries are evicted first.
     Import { path: PathBuf },
+    /// Manage the opt-in retention policy (capacity plus LRU eviction).
+    Policy {
+        #[command(subcommand)]
+        operation: PolicyOperation,
+    },
+    /// Rank verified entries by access recency without modifying storage.
+    Recency {
+        /// Print a versioned JSON report.
+        #[arg(long)]
+        json: bool,
+    },
     /// Read and verify a saved SHA-256 content ID.
     Inspect { content_id: String },
     /// Export to a new file without replacing an existing path.
     Export { content_id: String, path: PathBuf },
+}
+
+#[derive(Subcommand, Debug)]
+enum PolicyOperation {
+    /// Write or replace the opt-in policy. This is the only way to enable eviction.
+    Set {
+        /// Capacity over unique verified payload bytes.
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+        max_bytes: u64,
+        /// Durable content ID that eviction must never remove; repeatable.
+        #[arg(long = "pin")]
+        pinned: Vec<String>,
+        /// Print a versioned JSON confirmation.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the current policy; fails when the store has none.
+    Show {
+        /// Print a versioned JSON report.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove the policy so the store stops evicting; idempotent.
+    Clear,
 }
 
 fn run_store(root: &std::path::Path, operation: &StoreOperation) -> Result<()> {
@@ -295,8 +333,89 @@ fn run_store(root: &std::path::Path, operation: &StoreOperation) -> Result<()> {
             }
         }
         StoreOperation::Import { path } => {
-            let entry = store.import_file(path)?;
-            println!("{}", entry.content_id);
+            let outcome = store.import_file_with_policy(path)?;
+            for entry in &outcome.evicted {
+                eprintln!(
+                    "evicted {} ({} bytes) to honour the store policy",
+                    entry.content_id, entry.size_bytes
+                );
+            }
+            println!("{}", outcome.imported.content_id);
+        }
+        StoreOperation::Policy { operation } => match operation {
+            PolicyOperation::Set {
+                max_bytes,
+                pinned,
+                json,
+            } => {
+                let policy = StorePolicy {
+                    schema_version: 1,
+                    max_bytes: *max_bytes,
+                    eviction: EvictionPolicy::Lru,
+                    pinned: pinned.clone(),
+                };
+                store.set_policy(&policy)?;
+                if *json {
+                    println!("{}", serde_json::to_string_pretty(&policy)?);
+                } else {
+                    println!(
+                        "policy set: max_bytes={} eviction=lru pinned={}",
+                        policy.max_bytes,
+                        policy.pinned.len()
+                    );
+                }
+            }
+            PolicyOperation::Show { json } => {
+                let policy = store
+                    .policy()?
+                    .ok_or_else(|| anyhow::anyhow!("this store has no retention policy"))?;
+                if *json {
+                    println!("{}", serde_json::to_string_pretty(&policy)?);
+                } else {
+                    println!(
+                        "max_bytes={} eviction=lru pinned={}",
+                        policy.max_bytes,
+                        policy.pinned.len()
+                    );
+                    for id in &policy.pinned {
+                        println!("pin\t{}", id);
+                    }
+                }
+            }
+            PolicyOperation::Clear => {
+                store.clear_policy()?;
+                println!("policy cleared");
+            }
+        },
+        StoreOperation::Recency { json } => {
+            let report = store.analyze_recency()?;
+            if *json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "analyzable={} entries={} verified={} bytes{}",
+                    report.analyzable,
+                    report.entries.len(),
+                    report.verified_total_bytes,
+                    report
+                        .reason
+                        .as_deref()
+                        .map(|reason| format!(" reason={}", reason))
+                        .unwrap_or_default()
+                );
+                for entry in &report.entries {
+                    println!(
+                        "{}\t{} bytes\teffective_millis={}{}",
+                        entry.content_id,
+                        entry.size_bytes,
+                        entry.effective_millis,
+                        if entry.pinned { "\tPINNED" } else { "" }
+                    );
+                }
+            }
+            if !report.analyzable {
+                anyhow::bail!("store recency is not analyzable; eviction would be unsafe");
+            }
         }
         StoreOperation::Inspect { content_id } => {
             let entry = store.inspect(content_id)?;

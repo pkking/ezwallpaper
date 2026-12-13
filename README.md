@@ -359,4 +359,22 @@ The new `list` command enumerates verified, unique content IDs in sorted order a
 
 The optional `list --json` produces a separately versioned inventory (not WallpaperManifest v1): `{"schema_version":1,"entries":[{"content_id":"sha256:<64-hex>","size_bytes":3}]}`. An empty initialized store yields `"entries":[]`. Corrupt entries cause a nonzero exit and no partial JSON output. The existing default text format remains unchanged.
 
-The Core API exposes `WallpaperStore::{init,open,import_file,list,inspect,export}` and `StoreInventory::new(&entries)`. The store has no automatic garbage collection, eviction, migrations or deletion; do not manually edit managed blobs. Headless CI verifies data safety, not race-free isolation from hostile concurrent filesystem actors or full crash durability.
+The Core API exposes `WallpaperStore::{init,open,import_file,import_file_with_policy,list,inspect,export,policy,set_policy,clear_policy,analyze_recency}` and `StoreInventory::new(&entries)`. There is still no background collector, no daemon, no automatic expiry, no migration and no deletion outside a store that has opted in, so do not manually edit managed blobs. Headless CI verifies data safety, not race-free isolation from hostile concurrent filesystem actors or full crash durability.
+
+### Opt-in capacity policy with LRU eviction
+
+[ADR 0013](docs/adr/0013-owned-store-retention.md) defines an opt-in policy. A store **without** a policy file never evicts and behaves exactly as before; this is the only way to enable eviction:
+
+```bash
+ezwallpaper store --root ./managed-wallpapers policy set --max-bytes 500000000
+ezwallpaper store --root ./managed-wallpapers policy set --max-bytes 500000000 --pin sha256:<64-hex-digest>
+ezwallpaper store --root ./managed-wallpapers policy show
+ezwallpaper store --root ./managed-wallpapers recency
+ezwallpaper store --root ./managed-wallpapers policy clear
+```
+
+Capacity counts **unique verified payload bytes**, not disk allocation, index overhead or network traffic, and a duplicate import adds nothing. When an import would exceed the limit, the least-recently-used **unpinned** entry is evicted first, then the new content is committed; pinned IDs always outrank recency. `recency` prints `analyzable=<bool>`, one line per verified entry in eviction order and exits non-zero when the ranking is not trustworthy. `policy show` exits non-zero when no policy exists.
+
+Eviction refuses rather than guesses. It stops with an error when access times are unreadable or evidently not maintained, and never frees entries from an unmarked directory, a legacy `--dir` or a user export. Delete semantics are audited: `cacache` 13.x has no single delete call, so the index row is removed before its blob, and a half-failure is reported instead of claiming reclaimed space.
+
+**Recency caveat:** rotation does not read from the store, so a blob's access time tracks explicit `export` access rather than what is currently on screen, and Linux `relatime`/`noatime` and Windows NTFS commonly stop maintaining access times. ADR 0013 records this as an accepted limitation; a future ADR may replace the filesystem timestamp with an application-recorded one.

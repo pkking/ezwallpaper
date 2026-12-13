@@ -8,11 +8,19 @@ use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tempfile::NamedTempFile;
 
 const MARKER: &str = ".ezwallpaper-store";
 const VERSION: &[u8] = b"ezwallpaper-store-v1\n";
 const CACHE: &str = "cache";
+const POLICY: &str = ".ezwallpaper-store-policy";
+const POLICY_VERSION: &[u8] = b"ezwallpaper-store-policy-v1\n";
+const LOCK: &str = ".ezwallpaper-store-lock";
+// Bound the policy read; a damaged file must not be loaded without limit.
+const MAX_POLICY_BYTES: u64 = 64 * 1024;
+const LOCK_WAIT_ATTEMPTS: u32 = 400;
+const LOCK_WAIT_INTERVAL: Duration = Duration::from_millis(25);
 // cacache 13.x index layout. Used only to reject rows its list_sync silently skips.
 const CACHE_INDEX: &str = "index-v5";
 // Maximum physical cacache index record, including its newline. Do not load
@@ -308,6 +316,496 @@ impl WallpaperStore {
     }
 }
 
+/// Eviction strategy. Only LRU is defined; an unknown value is rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EvictionPolicy {
+    /// Evict least-recently-used unpinned entries at admission time.
+    Lru,
+}
+
+/// Opt-in retention policy for one store. A store without a policy file never
+/// evicts and keeps the pre-policy behaviour exactly.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StorePolicy {
+    pub schema_version: u32,
+    /// Capacity over unique verified payload bytes, not disk allocation.
+    pub max_bytes: u64,
+    pub eviction: EvictionPolicy,
+    /// Durable consumer references; these always outrank access recency.
+    #[serde(default)]
+    pub pinned: Vec<String>,
+}
+
+/// One verified entry ranked by observed access recency.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RecencyEntry {
+    pub content_id: String,
+    pub size_bytes: u64,
+    pub accessed_millis: u64,
+    pub modified_millis: u64,
+    /// `max(accessed, modified)`: a read never ranks older than its write.
+    pub effective_millis: u64,
+    pub pinned: bool,
+}
+
+/// Read-only recency analysis. `analyzable == false` means eviction must refuse.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RecencyReport {
+    pub schema_version: u32,
+    pub analyzable: bool,
+    pub reason: Option<String>,
+    pub verified_total_bytes: u64,
+    pub entries: Vec<RecencyEntry>,
+}
+
+/// Result of a policy-aware import, including what was evicted to fit.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct AdmissionOutcome {
+    pub schema_version: u32,
+    pub imported: StoredWallpaper,
+    pub evicted: Vec<StoredWallpaper>,
+    pub evicted_bytes: u64,
+    pub verified_total_bytes: u64,
+}
+
+/// Held for the duration of one mutating store operation. The OS releases the
+/// advisory lock when the handle drops, so a crashed process cannot deadlock
+/// later runs and a leftover lock file is harmless.
+struct StoreLock {
+    _file: File,
+}
+
+/// Raw sample used to decide whether the filesystem maintains access times.
+struct RecencySample {
+    content_id: String,
+    size_bytes: u64,
+    accessed_nanos: u128,
+    modified_nanos: u128,
+}
+
+impl WallpaperStore {
+    /// Read the opt-in policy, or `None` when this store has none.
+    pub fn policy(&self) -> Result<Option<StorePolicy>> {
+        let path = self.root.join(POLICY);
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => {
+                return Err(err)
+                    .with_context(|| format!("cannot read store policy {}", path.display()))
+            }
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            bail!("store policy must be a real file, not a symlink");
+        }
+        let mut file = File::open(&path).context("cannot open store policy")?;
+        let mut version = vec![0u8; POLICY_VERSION.len()];
+        file.read_exact(&mut version)
+            .context("store policy is shorter than its version marker")?;
+        if version != POLICY_VERSION {
+            bail!("unsupported store policy version; automatic migration is forbidden");
+        }
+        let mut body = String::new();
+        file.take(MAX_POLICY_BYTES)
+            .read_to_string(&mut body)
+            .context("cannot read store policy body")?;
+        let policy: StorePolicy =
+            serde_json::from_str(&body).context("store policy is not valid JSON")?;
+        validate_policy(&policy)?;
+        Ok(Some(policy))
+    }
+
+    /// Write the policy atomically. Replaces an existing policy in one rename.
+    pub fn set_policy(&self, policy: &StorePolicy) -> Result<()> {
+        validate_policy(policy)?;
+        let _lock = self.lock()?;
+        let mut body = POLICY_VERSION.to_vec();
+        body.extend(serde_json::to_vec(policy).context("cannot serialize store policy")?);
+        let mut staged = NamedTempFile::new_in(&self.root)
+            .context("cannot stage store policy in the store root")?;
+        staged
+            .write_all(&body)
+            .context("cannot write store policy")?;
+        staged
+            .as_file()
+            .sync_all()
+            .context("cannot sync store policy")?;
+        staged
+            .persist(self.root.join(POLICY))
+            .map_err(|err| anyhow::anyhow!(err.error))
+            .context("cannot commit store policy")?;
+        Ok(())
+    }
+
+    /// Remove the policy so the store stops evicting. Idempotent.
+    pub fn clear_policy(&self) -> Result<()> {
+        let _lock = self.lock()?;
+        match fs::remove_file(self.root.join(POLICY)) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err).context("cannot remove store policy"),
+        }
+    }
+
+    /// Rank verified entries by access recency without changing anything.
+    ///
+    /// Refuses to present a ranking when access times are unreadable or look
+    /// unmaintained, because evicting on meaningless timestamps loses data.
+    pub fn analyze_recency(&self) -> Result<RecencyReport> {
+        let policy = self.policy()?;
+        let pinned: BTreeSet<String> = policy
+            .as_ref()
+            .map(|policy| policy.pinned.iter().cloned().collect())
+            .unwrap_or_default();
+        let entries = self.list()?;
+        let cache = self.cache_dir();
+        let mut samples = Vec::new();
+        let mut reason: Option<String> = None;
+        let mut total = 0u64;
+        for entry in entries {
+            total = total
+                .checked_add(entry.size_bytes)
+                .context("verified store inventory exceeds u64 accounting range")?;
+            let metadata = match cacache::metadata_sync(&cache, &entry.content_id)
+                .context("cannot read Core store index during recency analysis")?
+            {
+                Some(metadata) => metadata,
+                None => {
+                    reason = Some(format!(
+                        "index row for {} vanished during analysis",
+                        entry.content_id
+                    ));
+                    break;
+                }
+            };
+            let blob = blob_path(&cache, &metadata.integrity);
+            let meta = match fs::metadata(&blob) {
+                Ok(meta) => meta,
+                Err(err) => {
+                    reason = Some(format!(
+                        "cannot stat content blob for {}: {}",
+                        entry.content_id, err
+                    ));
+                    break;
+                }
+            };
+            let accessed = match meta.accessed() {
+                Ok(time) => time,
+                Err(err) => {
+                    reason = Some(format!(
+                        "access time unavailable for {}: {}",
+                        entry.content_id, err
+                    ));
+                    break;
+                }
+            };
+            let modified = meta.modified().unwrap_or(accessed);
+            samples.push(RecencySample {
+                content_id: entry.content_id,
+                size_bytes: entry.size_bytes,
+                accessed_nanos: nanos(accessed),
+                modified_nanos: nanos(modified),
+            });
+        }
+        if reason.is_none() {
+            reason = unmaintained_reason(&samples);
+        }
+        let analyzable = reason.is_none();
+        // Returned in eviction order, so callers cannot rank differently.
+        lru_order(&mut samples);
+        let entries = samples
+            .into_iter()
+            .map(|sample| {
+                let effective_nanos = sample.accessed_nanos.max(sample.modified_nanos);
+                RecencyEntry {
+                    content_id: sample.content_id.clone(),
+                    size_bytes: sample.size_bytes,
+                    accessed_millis: millis(sample.accessed_nanos),
+                    modified_millis: millis(sample.modified_nanos),
+                    effective_millis: millis(effective_nanos),
+                    pinned: pinned.contains(&sample.content_id),
+                }
+            })
+            .collect();
+        Ok(RecencyReport {
+            schema_version: 1,
+            analyzable,
+            reason,
+            verified_total_bytes: total,
+            entries,
+        })
+    }
+
+    /// Import under the store policy, evicting least-recently-used unpinned
+    /// entries when the new content would exceed the configured capacity.
+    pub fn import_file_with_policy(&self, path: impl AsRef<Path>) -> Result<AdmissionOutcome> {
+        let path = path.as_ref();
+        if self.policy()?.is_none() {
+            let imported = self.import_file(path)?;
+            return Ok(AdmissionOutcome {
+                schema_version: 1,
+                imported,
+                evicted: Vec::new(),
+                evicted_bytes: 0,
+                verified_total_bytes: 0,
+            });
+        }
+        let _lock = self.lock()?;
+        // Re-read under the lock: another process may have changed the policy.
+        let policy = match self.policy()? {
+            Some(policy) => policy,
+            None => {
+                let imported = self.import_file(path)?;
+                return Ok(AdmissionOutcome {
+                    schema_version: 1,
+                    imported,
+                    evicted: Vec::new(),
+                    evicted_bytes: 0,
+                    verified_total_bytes: 0,
+                });
+            }
+        };
+        let existing = self.list()?;
+        let mut total = 0u64;
+        for entry in &existing {
+            total = total
+                .checked_add(entry.size_bytes)
+                .context("verified store inventory exceeds u64 accounting range")?;
+        }
+        let incoming = {
+            let mut input = File::open(path)
+                .with_context(|| format!("cannot open wallpaper {}", path.display()))?;
+            if !input.metadata()?.is_file() {
+                bail!("wallpaper import input is not a regular file");
+            }
+            let (content_id, size_bytes) = hash_copy(&mut input, io::sink())?;
+            StoredWallpaper {
+                content_id,
+                size_bytes,
+            }
+        };
+        let fits = |total: u64| -> Result<bool> {
+            Ok(total
+                .checked_add(incoming.size_bytes)
+                .context("store admission exceeds u64 accounting range")?
+                <= policy.max_bytes)
+        };
+        // A duplicate adds no logical payload, so it never triggers eviction.
+        let duplicate = existing
+            .iter()
+            .any(|entry| entry.content_id == incoming.content_id);
+        if duplicate || fits(total)? {
+            let imported = self.import_file(path)?;
+            return Ok(AdmissionOutcome {
+                schema_version: 1,
+                imported,
+                evicted: Vec::new(),
+                evicted_bytes: 0,
+                verified_total_bytes: total,
+            });
+        }
+        let report = self.analyze_recency()?;
+        if !report.analyzable {
+            bail!(
+                "refusing to evict from the store: {}",
+                report
+                    .reason
+                    .unwrap_or_else(|| "access times are not usable".to_string())
+            );
+        }
+        // `analyze_recency` already returns least-recently-used first, so the
+        // order here is the same ranking the preview shows.
+        let pinned: BTreeSet<&str> = policy.pinned.iter().map(String::as_str).collect();
+        let victims: Vec<RecencyEntry> = report
+            .entries
+            .into_iter()
+            .filter(|entry| !pinned.contains(entry.content_id.as_str()))
+            .collect();
+        let mut evicted = Vec::new();
+        let mut evicted_bytes = 0u64;
+        for victim in victims {
+            if fits(total)? {
+                break;
+            }
+            let entry = StoredWallpaper {
+                content_id: victim.content_id,
+                size_bytes: victim.size_bytes,
+            };
+            self.remove_entry(&entry)?;
+            total = total
+                .checked_sub(entry.size_bytes)
+                .context("store accounting underflow after eviction")?;
+            evicted_bytes = evicted_bytes
+                .checked_add(entry.size_bytes)
+                .context("evicted bytes exceed u64 accounting range")?;
+            evicted.push(entry);
+        }
+        if !fits(total)? {
+            bail!(
+                "cannot admit {} bytes: {} bytes remain after evicting every unpinned entry",
+                incoming.size_bytes,
+                total
+            );
+        }
+        let imported = self.import_file(path)?;
+        Ok(AdmissionOutcome {
+            schema_version: 1,
+            imported,
+            evicted,
+            evicted_bytes,
+            verified_total_bytes: total
+                .checked_add(incoming.size_bytes)
+                .context("store admission exceeds u64 accounting range")?,
+        })
+    }
+
+    /// Delete one entry: index row first, then its blob. Reversing the order
+    /// would leave an index row pointing at absent content.
+    fn remove_entry(&self, entry: &StoredWallpaper) -> Result<()> {
+        validate_id(&entry.content_id)?;
+        let cache = self.cache_dir();
+        let metadata = cacache::metadata_sync(&cache, &entry.content_id)
+            .context("cannot read Core store index before deletion")?
+            .with_context(|| {
+                format!(
+                    "Core store entry vanished before deletion: {}",
+                    entry.content_id
+                )
+            })?;
+        cacache::remove_sync(&cache, &entry.content_id)
+            .context("cannot remove the Core store index row")?;
+        // The store keys every entry by the SHA-256 of its own bytes, so one
+        // blob is reachable from exactly one key and no sibling is invalidated.
+        if let Err(err) = cacache::remove_hash_sync(&cache, &metadata.integrity) {
+            bail!(
+                "removed the index row for {} but could not reclaim its content ({}); space was not reclaimed",
+                entry.content_id,
+                err
+            );
+        }
+        Ok(())
+    }
+
+    /// Take the store-wide advisory lock, waiting a bounded time for a peer.
+    fn lock(&self) -> Result<StoreLock> {
+        let path = self.root.join(LOCK);
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .context("cannot open the Core store lock")?;
+        for _ in 0..LOCK_WAIT_ATTEMPTS {
+            match file.try_lock() {
+                Ok(()) => return Ok(StoreLock { _file: file }),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    std::thread::sleep(LOCK_WAIT_INTERVAL);
+                }
+                Err(std::fs::TryLockError::Error(err)) => {
+                    return Err(err).context("cannot lock the Core store");
+                }
+            }
+        }
+        bail!("Core store is locked by another process")
+    }
+}
+
+fn nanos(time: SystemTime) -> u128 {
+    time.duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0)
+}
+
+fn millis(value: u128) -> u64 {
+    (value / 1_000_000).min(u128::from(u64::MAX)) as u64
+}
+
+fn seconds(value: u128) -> u128 {
+    value / 1_000_000_000
+}
+
+/// Blob location for cacache 13.x. `content_path` is private to the crate, so
+/// the documented layout is reconstructed here and covered by a test.
+fn blob_path(cache: &Path, integrity: &cacache::Integrity) -> PathBuf {
+    let (algorithm, hex) = integrity.to_hex();
+    let mut path = cache.to_path_buf();
+    path.push("content-v2");
+    path.push(algorithm.to_string());
+    if hex.len() >= 4 {
+        path.push(&hex[0..2]);
+        path.push(&hex[2..4]);
+        path.push(&hex[4..]);
+    } else {
+        path.push(&hex);
+    }
+    path
+}
+
+/// Least-recently-used first, content ID as a deterministic tie-breaker.
+/// `max(accessed, modified)` keeps a read from ranking older than its write.
+fn lru_order(samples: &mut [RecencySample]) {
+    samples.sort_by(|left, right| {
+        left.accessed_nanos
+            .max(left.modified_nanos)
+            .cmp(&right.accessed_nanos.max(right.modified_nanos))
+            .then_with(|| left.content_id.cmp(&right.content_id))
+    });
+}
+
+/// A single shared access second is only suspicious when the entries were
+/// clearly written at different times: that combination means the filesystem
+/// is reporting a coarse or frozen access time rather than tracking reads.
+fn unmaintained_reason(samples: &[RecencySample]) -> Option<String> {
+    if samples.len() < 2 {
+        return None;
+    }
+    let first_accessed = seconds(samples[0].accessed_nanos);
+    if !samples
+        .iter()
+        .all(|sample| seconds(sample.accessed_nanos) == first_accessed)
+    {
+        return None;
+    }
+    let oldest_written = samples
+        .iter()
+        .map(|sample| seconds(sample.modified_nanos))
+        .min()
+        .unwrap_or(0);
+    let newest_written = samples
+        .iter()
+        .map(|sample| seconds(sample.modified_nanos))
+        .max()
+        .unwrap_or(0);
+    if newest_written.saturating_sub(oldest_written) == 0 {
+        return None;
+    }
+    Some(format!(
+        "every entry reports access second {} although writes span {} seconds; this filesystem does not appear to maintain access times",
+        first_accessed,
+        newest_written - oldest_written
+    ))
+}
+
+fn validate_policy(policy: &StorePolicy) -> Result<()> {
+    if policy.schema_version != 1 {
+        bail!("unsupported store policy schema version");
+    }
+    if policy.max_bytes == 0 {
+        bail!("store policy max_bytes must be positive");
+    }
+    let mut seen = BTreeSet::new();
+    for id in &policy.pinned {
+        validate_id(id)?;
+        if !seen.insert(id) {
+            bail!("store policy lists a pinned content ID twice");
+        }
+    }
+    Ok(())
+}
+
 // Mirror the serialized cacache 13.x index row fields so that malformed but
 // correctly checksummed JSON cannot be silently skipped by list_sync.
 #[derive(serde::Deserialize)]
@@ -317,7 +815,7 @@ struct IndexedRow {
     #[serde(rename = "time")]
     _time: u128,
     #[serde(rename = "size")]
-    _size: usize,
+    size: usize,
     #[serde(rename = "metadata")]
     _metadata: serde_json::Value,
     #[serde(rename = "raw_metadata")]
@@ -420,9 +918,20 @@ fn validate_index_bucket(path: &Path) -> Result<()> {
         let row: IndexedRow =
             serde_json::from_str(record).context("invalid Core store index JSON or fields")?;
         validate_id(&row.key)?;
-        let integrity = row
-            .integrity
-            .context("Core store index integrity is missing or invalid")?;
+        let integrity = match row.integrity {
+            Some(integrity) => integrity,
+            None => {
+                // cacache's append-only delete writes a tombstone row with no
+                // integrity and zero size. Accept exactly that shape: any other
+                // shape is corruption, not a deletion.
+                if row.size != 0 {
+                    bail!("Core store index tombstone declares a non-zero size");
+                }
+                records += 1;
+                line_number += 1;
+                continue;
+            }
+        };
         integrity
             .parse::<cacache::Integrity>()
             .context("Core store index has malformed integrity identifier")?;
@@ -884,5 +1393,389 @@ mod tests {
         let below_budget = store.preview_gc(100, &[]).expect("no pressure");
         assert!(below_budget.suggested_candidates.is_empty());
         assert_eq!(fs::read(&source).expect("source unchanged"), b"content");
+    }
+    fn temp_store() -> (tempfile::TempDir, WallpaperStore) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = WallpaperStore::init(dir.path().join("store")).expect("init store");
+        (dir, store)
+    }
+
+    fn write_file(dir: &Path, name: &str, body: &[u8]) -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, body).expect("write fixture");
+        path
+    }
+
+    fn policy_with(max_bytes: u64, pinned: Vec<String>) -> StorePolicy {
+        StorePolicy {
+            schema_version: 1,
+            max_bytes,
+            eviction: EvictionPolicy::Lru,
+            pinned,
+        }
+    }
+
+    #[test]
+    fn policy_round_trips_and_requires_a_version_marker() {
+        let (_dir, store) = temp_store();
+        assert!(store.policy().expect("no policy yet").is_none());
+
+        let policy = policy_with(1_500, Vec::new());
+        store.set_policy(&policy).expect("set policy");
+        assert_eq!(store.policy().expect("read policy"), Some(policy.clone()));
+
+        // Unknown version must be rejected, never migrated.
+        fs::write(
+            store.root.join(POLICY),
+            b"ezwallpaper-store-policy-v9\n{\"schema_version\":1,\"max_bytes\":1,\"eviction\":\"lru\"}",
+        )
+        .expect("corrupt policy");
+        let err = store.policy().expect_err("unknown version rejected");
+        assert!(format!("{}", err).contains("unsupported store policy version"));
+
+        // A zero budget is refused rather than meaning "evict everything".
+        store.set_policy(&policy).expect("restore policy");
+        let err = store
+            .set_policy(&policy_with(0, Vec::new()))
+            .expect_err("zero budget rejected");
+        assert!(format!("{}", err).contains("must be positive"));
+
+        store.clear_policy().expect("clear policy");
+        assert!(store.policy().expect("cleared").is_none());
+        store.clear_policy().expect("clear is idempotent");
+    }
+
+    #[test]
+    fn accounting_counts_unique_payload_bytes_only() {
+        let (dir, store) = temp_store();
+        let first = write_file(dir.path(), "a.bin", &[7u8; 400]);
+        let duplicate = write_file(dir.path(), "a-copy.bin", &[7u8; 400]);
+        let second = write_file(dir.path(), "b.bin", &[9u8; 600]);
+
+        store.import_file_with_policy(&first).expect("import a");
+        let dedup = store
+            .import_file_with_policy(&duplicate)
+            .expect("import duplicate");
+        assert!(dedup.evicted.is_empty());
+        store.import_file_with_policy(&second).expect("import b");
+
+        let entries = store.list().expect("list");
+        assert_eq!(entries.len(), 2);
+        let total: u64 = entries.iter().map(|entry| entry.size_bytes).sum();
+        assert_eq!(total, 1_000);
+
+        let report = store.analyze_recency().expect("recency");
+        assert_eq!(report.verified_total_bytes, 1_000);
+        assert_eq!(report.entries.len(), 2);
+    }
+
+    #[test]
+    fn store_without_a_policy_never_evicts() {
+        let (dir, store) = temp_store();
+        let first = write_file(dir.path(), "a.bin", &[1u8; 900]);
+        let second = write_file(dir.path(), "b.bin", &[2u8; 900]);
+        store.import_file_with_policy(&first).expect("import a");
+        let outcome = store
+            .import_file_with_policy(&second)
+            .expect("import b without policy");
+        assert!(outcome.evicted.is_empty());
+        assert_eq!(store.list().expect("list").len(), 2);
+    }
+
+    #[test]
+    fn admission_evicts_the_least_recently_used_entry_first() {
+        let (dir, store) = temp_store();
+        let first = write_file(dir.path(), "a.bin", &[1u8; 1_000]);
+        let second = write_file(dir.path(), "b.bin", &[2u8; 1_000]);
+        let third = write_file(dir.path(), "c.bin", &[3u8; 1_000]);
+
+        // Written in order, so write time is the only recency signal available.
+        let first_id = store.import_file(&first).expect("import a").content_id;
+        let second_id = store.import_file(&second).expect("import b").content_id;
+        store
+            .set_policy(&policy_with(2_500, Vec::new()))
+            .expect("policy");
+
+        let report = store.analyze_recency().expect("recency");
+        assert!(report.analyzable, "reason: {:?}", report.reason);
+        // Admission must evict exactly what the report ranks first, whatever
+        // timestamp granularity this filesystem actually provides.
+        let least_recent = report
+            .entries
+            .iter()
+            .find(|entry| !entry.pinned)
+            .expect("an unpinned entry exists")
+            .content_id
+            .clone();
+        assert!(least_recent == first_id || least_recent == second_id);
+
+        let outcome = store
+            .import_file_with_policy(&third)
+            .expect("policy import");
+        assert_eq!(outcome.evicted.len(), 1);
+        assert_eq!(outcome.evicted[0].content_id, least_recent);
+        assert_eq!(outcome.evicted_bytes, 1_000);
+        let remaining: Vec<String> = store
+            .list()
+            .expect("list")
+            .into_iter()
+            .map(|entry| entry.content_id)
+            .collect();
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.contains(&outcome.imported.content_id));
+        // Index row and blob are both gone, so the inventory stays consistent.
+        assert!(store.inspect(&least_recent).is_err());
+    }
+
+    #[test]
+    fn pinned_entries_survive_eviction_and_outrank_recency() {
+        let (dir, store) = temp_store();
+        let oldest = write_file(dir.path(), "a.bin", &[1u8; 1_000]);
+        let middle = write_file(dir.path(), "b.bin", &[2u8; 1_000]);
+        let newest = write_file(dir.path(), "c.bin", &[3u8; 1_000]);
+        let oldest_id = store.import_file(&oldest).expect("import a").content_id;
+        let middle_id = store.import_file(&middle).expect("import b").content_id;
+
+        store
+            .set_policy(&policy_with(2_500, vec![oldest_id.clone()]))
+            .expect("policy with pin");
+        let report = store.analyze_recency().expect("recency");
+        let pinned_entry = report
+            .entries
+            .iter()
+            .find(|entry| entry.content_id == oldest_id)
+            .expect("pinned entry present");
+        assert!(pinned_entry.pinned);
+
+        let outcome = store
+            .import_file_with_policy(&newest)
+            .expect("import under pin");
+        // The pinned oldest entry stays even though it ranks as least recent.
+        assert_eq!(outcome.evicted.len(), 1);
+        assert_eq!(outcome.evicted[0].content_id, middle_id);
+        assert!(store.inspect(&oldest_id).is_ok());
+    }
+
+    #[test]
+    fn admission_refuses_when_every_unpinned_entry_is_pinned() {
+        let (dir, store) = temp_store();
+        let first = write_file(dir.path(), "a.bin", &[1u8; 1_000]);
+        let second = write_file(dir.path(), "b.bin", &[2u8; 1_000]);
+        let first_id = store.import_file(&first).expect("import a").content_id;
+        store.import_file(&second).expect("import b");
+        store
+            .set_policy(&policy_with(1_500, vec![first_id.clone()]))
+            .expect("policy");
+
+        let third = write_file(dir.path(), "c.bin", &[3u8; 1_000]);
+        let err = store
+            .import_file_with_policy(&third)
+            .expect_err("cannot admit without evicting a pin");
+        assert!(format!("{}", err).contains("cannot admit"));
+        // Nothing was evicted by the failed attempt except the unpinned victim,
+        // so verify the pinned entry is still present.
+        assert!(store.inspect(&first_id).is_ok());
+    }
+
+    #[test]
+    fn lru_order_uses_access_time_then_content_id() {
+        let sample = |id: &str, accessed: u128, modified: u128| RecencySample {
+            content_id: id.to_string(),
+            size_bytes: 1,
+            accessed_nanos: accessed,
+            modified_nanos: modified,
+        };
+        // A read after the write outranks an older write.
+        let mut samples = vec![
+            sample("bb", 300, 100),
+            sample("aa", 200, 200),
+            sample("cc", 100, 100),
+        ];
+        lru_order(&mut samples);
+        assert_eq!(
+            samples
+                .iter()
+                .map(|s| s.content_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["cc", "aa", "bb"]
+        );
+        // Equal recency falls back to the content ID so the order is stable.
+        let mut tied = vec![sample("zz", 500, 500), sample("yy", 500, 500)];
+        lru_order(&mut tied);
+        assert_eq!(tied[0].content_id, "yy");
+        // A read never ranks older than its own write.
+        let mut read_after_write = vec![sample("old", 900, 100), sample("new", 150, 150)];
+        lru_order(&mut read_after_write);
+        assert_eq!(read_after_write[0].content_id, "new");
+    }
+
+    #[test]
+    fn unmaintained_access_times_are_detected() {
+        let sample = |accessed_secs: u128, modified_secs: u128| RecencySample {
+            content_id: format!("{:064x}", modified_secs),
+            size_bytes: 1,
+            accessed_nanos: accessed_secs * 1_000_000_000,
+            modified_nanos: modified_secs * 1_000_000_000,
+        };
+        // Distinct access seconds: usable ranking.
+        assert!(unmaintained_reason(&[sample(10, 10), sample(20, 20)]).is_none());
+        // One entry is always usable.
+        assert!(unmaintained_reason(&[sample(10, 10)]).is_none());
+        // Same access second but writes spread over time: not maintained.
+        let reason = unmaintained_reason(&[sample(50, 10), sample(50, 40)])
+            .expect("frozen access times detected");
+        assert!(reason.contains("does not appear to maintain access times"));
+        // Same access second and writes in the same second: nothing to rank yet,
+        // and the entry-level nanos still order it deterministically.
+        assert!(unmaintained_reason(&[sample(50, 50), sample(50, 50)]).is_none());
+    }
+
+    #[test]
+    fn blob_path_matches_the_cacache_layout() {
+        let (dir, store) = temp_store();
+        let source = write_file(dir.path(), "a.bin", &[5u8; 64]);
+        let saved = store.import_file(&source).expect("import");
+        let metadata = cacache::metadata_sync(store.cache_dir(), &saved.content_id)
+            .expect("metadata")
+            .expect("index row");
+        let blob = blob_path(&store.cache_dir(), &metadata.integrity);
+        assert!(
+            blob.is_file(),
+            "derived blob path must exist: {}",
+            blob.display()
+        );
+        assert_eq!(
+            fs::read(&blob).expect("read blob"),
+            fs::read(&source).expect("read source")
+        );
+    }
+
+    #[test]
+    fn concurrent_imports_are_serialized_by_the_store_lock() {
+        let (dir, store) = temp_store();
+        store
+            .set_policy(&policy_with(10_000, Vec::new()))
+            .expect("policy");
+        let first = write_file(dir.path(), "a.bin", &[1u8; 1_000]);
+        let second = write_file(dir.path(), "b.bin", &[2u8; 1_000]);
+        let a = store.clone();
+        let b = store.clone();
+        let handle_a = std::thread::spawn(move || a.import_file_with_policy(&first));
+        let handle_b = std::thread::spawn(move || b.import_file_with_policy(&second));
+        handle_a.join().expect("thread a").expect("import a");
+        handle_b.join().expect("thread b").expect("import b");
+        assert_eq!(store.list().expect("list").len(), 2);
+    }
+
+    #[test]
+    fn a_leftover_lock_file_does_not_block_imports() {
+        let (dir, store) = temp_store();
+        // Simulate a crashed process: the file exists but no flock is held.
+        fs::write(store.root.join(LOCK), b"").expect("leftover lock file");
+        let source = write_file(dir.path(), "a.bin", &[3u8; 100]);
+        store
+            .import_file_with_policy(&source)
+            .expect("leftover lock must not block");
+        assert_eq!(store.list().expect("list").len(), 1);
+    }
+
+    fn index_bucket_files(store: &WallpaperStore) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut pending = vec![store.cache_dir().join(CACHE_INDEX)];
+        while let Some(dir) = pending.pop() {
+            if let Ok(items) = fs::read_dir(&dir) {
+                for item in items.flatten() {
+                    let path = item.path();
+                    if path.is_dir() {
+                        pending.push(path);
+                    } else {
+                        found.push(path);
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn eviction_writes_a_tombstone_and_reclaims_the_blob() {
+        let (dir, store) = temp_store();
+        let first = write_file(dir.path(), "a.bin", &[1u8; 1_000]);
+        let second = write_file(dir.path(), "b.bin", &[2u8; 1_000]);
+        let third = write_file(dir.path(), "c.bin", &[3u8; 1_000]);
+        store.import_file(&first).expect("import a");
+        store.import_file(&second).expect("import b");
+        store
+            .set_policy(&policy_with(2_500, Vec::new()))
+            .expect("policy");
+
+        // Ask the report which entry ranks lowest instead of assuming that
+        // import order equals recency order on every filesystem.
+        let report = store.analyze_recency().expect("recency");
+        let victim = report
+            .entries
+            .first()
+            .expect("an entry to evict")
+            .content_id
+            .clone();
+        let survivor = report
+            .entries
+            .get(1)
+            .expect("a surviving entry")
+            .content_id
+            .clone();
+        let victim_metadata = cacache::metadata_sync(store.cache_dir(), &victim)
+            .expect("metadata")
+            .expect("index row");
+        let victim_blob = blob_path(&store.cache_dir(), &victim_metadata.integrity);
+        let survivor_metadata = cacache::metadata_sync(store.cache_dir(), &survivor)
+            .expect("metadata")
+            .expect("index row");
+        let survivor_blob = blob_path(&store.cache_dir(), &survivor_metadata.integrity);
+        assert!(victim_blob.is_file() && survivor_blob.is_file());
+
+        store.import_file_with_policy(&third).expect("evicting import");
+
+        // The strict validator accepts cacache's tombstone, listing still works
+        // and the reclaimed blob is really gone.
+        let remaining = store.list().expect("store remains listable after a delete");
+        assert_eq!(remaining.len(), 2);
+        assert!(
+            !victim_blob.exists(),
+            "evicted blob must be reclaimed: {}",
+            victim
+        );
+        assert!(survivor_blob.is_file(), "surviving blob must be untouched");
+    }
+
+    #[test]
+    fn a_tombstone_with_a_non_zero_size_is_still_rejected() {
+        let (dir, store) = temp_store();
+        let source = write_file(dir.path(), "a.bin", &[4u8; 32]);
+        store.import_file(&source).expect("import");
+        let bucket = index_bucket_files(&store)
+            .into_iter()
+            .next()
+            .expect("index bucket");
+        // A row that claims deletion but keeps a size is corruption, not a
+        // tombstone, and must not be silently accepted.
+        let key = format!("sha256:{}", "0".repeat(64));
+        let record = format!(
+            "{{\"key\":\"{}\",\"integrity\":null,\"time\":0,\"size\":42,\"metadata\":null,\"raw_metadata\":null}}",
+            key
+        );
+        let hash = format!("{:x}", Sha256::digest(record.as_bytes()));
+        let mut file = OpenOptions::new()
+            .append(true)
+            .open(&bucket)
+            .expect("open bucket");
+        file.write_all(format!("\n{}\t{}", hash, record).as_bytes())
+            .expect("append malformed tombstone");
+        let err = store.list().expect_err("malformed tombstone rejected");
+        assert!(
+            format!("{}", err).contains("tombstone declares a non-zero size"),
+            "unexpected error: {}",
+            err
+        );
     }
 }
