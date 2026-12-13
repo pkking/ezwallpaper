@@ -1,10 +1,10 @@
 # Expose provider batch budget in CLI
 
 Issue: #79
-Status: VERIFYING
+Status: COMPLETED
 Owner: agent
 Started: 2026-11-26
-Last checkpoint: 2026-11-26
+Last checkpoint: 2026-12-13
 
 ## Objective
 
@@ -44,20 +44,20 @@ Opt-in only. No real network or desktop mutation in tests; no token output. Pres
 
 - [x] Positive CLI flag reaches all three provider builders; zero rejected.
 - [x] Non-provider invocation rejects the flag before side effects.
-- [ ] Offline tests and exact final-head required CI pass.
+- [x] Offline tests and exact final-head required CI pass at head b1a8568.
 
 ## Implementation slices
 
 - [x] Wire CLI and provider builders; add parser/context tests.
-- [ ] Review final diff and required checks.
+- [x] Reviewed final diff and required checks; merged as 43f3c21.
 
 ## Verification matrix
 
 | Scope | Command / gate | Status |
 | --- | --- | --- |
-| CLI | cargo test --workspace | pending |
-| Core | Existing batch and streaming tests | pending |
-| Quality | fmt, clippy, required PR CI | pending |
+| CLI | cargo test --workspace | pass: `Rust tests and CLI smoke` at b1a8568 |
+| Core | Existing batch and streaming tests | pass: `Rust tests and CLI smoke` at b1a8568 |
+| Quality | fmt, clippy, required PR CI | pass: `Rust quality` at b1a8568; all four required checks success |
 
 ## Decision gates
 
@@ -67,6 +67,13 @@ No quota/GC schema or changed defaults; ADR required separately for #57.
 
 - 2026-11-26: inspected current master provider and CLI source; stable release published; #334 and #331 merged. No local Rust execution. CLI wiring, documentation and offline test source committed; CI pending.
 - 2026-12-05: `cargo fmt --check` at head d9646e0 reported two diffs in `src/main.rs` (batch budget tests), failing `Rust quality`. Ran `cargo fmt`; the resulting change only collapses two `Args::try_parse_from` array literals, with identical arguments and assertions. Local `cargo test` could not run because the workspace cargo registry is read-only, so CI at the new head is the verification path. Local `cargo fmt --check` now clean. Removed the `Cargo.lock` cargo generated, since the repository intentionally has none.
+- 2026-12-05: base SHA was stale at 7b3999c after #338/#339 merged, so CI's merge
+  commit carried docs/adr/0012 into this PR's diff and demanded diagram
+  synchronization. Merging master into the branch refreshed the base to
+  4c72efc and `Agent plan integrity` passed. The native
+  `Noctalia v5.2.1 + Sway dual-render E2E` succeeded after about 26 minutes.
+- 2026-12-13: merged as 43f3c21 by squash; all ten checks success at b1a8568,
+  including the four required checks.
 - 2026-12-05: head c84194f -> `Rust quality` success; `Agent plan integrity` failed because the formatting commit did not touch this plan. This entry exists so the PR's diff carries its own plan update, as the validator requires.
 
 ## Deviations and discoveries
@@ -81,7 +88,7 @@ known; the prior `Rust quality` failure was formatting only and is fixed.
 
 ## Completion
 
-Final commit: pending
-CI run: pending
-E2E artifact: not applicable
-Remaining unassessed items: failed-read accounting, live providers, concurrent or persistent quota.
+Final commit: 43f3c21 (squash merge of PR #335; verified head b1a8568)
+CI run: https://github.com/pkking/ezwallpaper/actions/runs/47647046931 (CI, all ten checks success at b1a8568)
+E2E artifact: not applicable (CLI flag exposure; no desktop or provider network run)
+Remaining unassessed items: failed-read accounting, live provider behaviour, concurrent or persistent quota enforcement
