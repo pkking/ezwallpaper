@@ -1,7 +1,7 @@
 # Opt-in store quota with LRU admission and atime recency
 
 Issue: #341
-Status: VERIFYING
+Status: READY_FOR_REVIEW
 Owner: agent
 Started: 2026-12-13
 Last checkpoint: 2026-12-13
@@ -69,7 +69,7 @@ touch a desktop or user files.
 - [x] Admission evicts least-recently-used unpinned entries until the store fits, then imports.
 - [x] A store without a policy file never evicts, preserving today's behaviour.
 - [x] Concurrent imports are serialized by the store lock; a leftover lock file does not block.
-- [ ] Required CI passes at the final head.
+- [x] Required CI passes at the final head (all four required checks success at 6683b8e; the non-required Noctalia E2E fails on upstream branch drift, recorded in Evidence log).
 
 ## Implementation slices
 
@@ -83,10 +83,10 @@ touch a desktop or user files.
 
 | Scope | Command / gate | Expected evidence | Status |
 |---|---|---|---|
-| Rust quality | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings` | clean locally | pass locally, CI pending |
-| Code tests | `cargo test --workspace --all-targets --offline` | all green | pass locally: 122 + 6 + 96 (224 total) |
+| Rust quality | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings` | clean locally | pass in CI at 6683b8e |
+| Code tests | `cargo test --workspace --all-targets --offline` | all green | pass locally (122 + 6 + 96 = 224) and in CI `Rust tests and CLI smoke` at 6683b8e |
 | Offline CLI | `store policy set/show/clear`, `store recency`, evicting `store import` | stdout/exit codes recorded | pass locally: evicted the older blob, list 2, `policy show` exit 1 after clear |
-| Plan integrity | CI `Agent plan integrity` | success at PR head | pending |
+| Plan integrity | CI `Agent plan integrity` | success at PR head | success at 6683b8e |
 
 ## Decision gates
 
@@ -114,6 +114,14 @@ new ADR.
 - 2026-12-13: `Rust quality` failed in CI on the `Format` step for a line in the new
   eviction test; local stable rustfmt accepted both forms, CI uses nightly. The line now
   carries the nightly form and local stable `cargo fmt --all -- --check` still passes.
+- 2026-12-16: head 6683b8e92207aeff130f7d94f7f7b155cfd7a805, CI run
+  https://github.com/pkking/ezwallpaper/actions/runs/49840996223: `Agent plan integrity`,
+  `Agent contract self-tests`, `Rust quality`, `Rust tests and CLI smoke`,
+  `Platform tests (windows-latest)` and `Platform tests (macos-latest)` success. The
+  macOS job was first cancelled by the runner and passed after `gh run rerun --failed`.
+  The non-required `Noctalia v5.2.1 + Sway dual-render E2E` job failed again at the same
+  upstream checkout step, still because the pinned fork branch moved; it is an
+  environment failure that this PR neither caused nor can fix.
 - 2026-12-13: `Noctalia v5.2.1 + Sway dual-render E2E` also failed in the same run, at
   the upstream checkout step: the pinned branch of the experimental niri fork now points
   at `48d5da26e426fc5068bcaba15e8167cdf5407b46` instead of the required
