@@ -111,6 +111,14 @@ new ADR.
 - 2026-12-13: CLI smoke in a scratch store: `policy set --max-bytes 2500` then importing a third
   1000-byte file evicted the entry with the smaller `effective_millis` and left two entries;
   `policy clear` succeeded and `policy show` then exited 1.
+- 2026-12-13: `Rust quality` failed in CI on the `Format` step for a line in the new
+  eviction test; local stable rustfmt accepted both forms, CI uses nightly. The line now
+  carries the nightly form and local stable `cargo fmt --all -- --check` still passes.
+- 2026-12-13: `Noctalia v5.2.1 + Sway dual-render E2E` also failed in the same run, at
+  the upstream checkout step: the pinned branch of the experimental niri fork now points
+  at `48d5da26e426fc5068bcaba15e8167cdf5407b46` instead of the required
+  `7fd585dd44ed67644977dd9561bb6e8b3837f8f7`. Unrelated to this PR's code and recorded
+  as an environment issue, not evidence about this change.
 - 2026-12-13: two tests were initially flaky because they assumed import order equals recency
   order. Ordering is now unit-tested with synthetic timestamps and the integration tests derive
   the expected victim from `analyze_recency`, so they pass regardless of filesystem timestamp

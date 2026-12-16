@@ -1734,7 +1734,9 @@ mod tests {
         let survivor_blob = blob_path(&store.cache_dir(), &survivor_metadata.integrity);
         assert!(victim_blob.is_file() && survivor_blob.is_file());
 
-        store.import_file_with_policy(&third).expect("evicting import");
+        store
+            .import_file_with_policy(&third)
+            .expect("evicting import");
 
         // The strict validator accepts cacache's tombstone, listing still works
         // and the reclaimed blob is really gone.
