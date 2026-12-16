@@ -111,6 +111,10 @@ new ADR.
 - 2026-12-13: CLI smoke in a scratch store: `policy set --max-bytes 2500` then importing a third
   1000-byte file evicted the entry with the smaller `effective_millis` and left two entries;
   `policy clear` succeeded and `policy show` then exited 1.
+- 2026-12-16: the shared E2E failure was fixed separately in PR #344 (merged as
+  ed64a30): the job now fetches the pinned experimental niri commit by SHA instead of a
+  moveable branch, and the E2E job passed at that PR's head. Master was merged into
+  this branch so this PR's E2E job uses the fixed checkout.
 - 2026-12-13: `Rust quality` failed in CI on the `Format` step for a line in the new
   eviction test; local stable rustfmt accepted both forms, CI uses nightly. The line now
   carries the nightly form and local stable `cargo fmt --all -- --check` still passes.
