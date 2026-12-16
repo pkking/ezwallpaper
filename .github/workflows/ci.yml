@@ -695,8 +695,15 @@ jobs:
           # The independent checkout and SHA check are mandatory on BOTH a
           # cache hit and cold build. Only compilation may be skipped on HIT.
           mkdir -p artifacts/niri-noctalia-e2e
-          git clone --depth 1 --branch wip/virtual-outputs \
-            https://github.com/willybarret/niri.git /tmp/niri-virtual-3800
+          # Fetch the exact commit rather than the moving branch: the fork
+          # force-pushes wip/virtual-outputs, which broke this gate when it
+          # moved. GitHub still serves the pinned commit by SHA.
+          git init -q /tmp/niri-virtual-3800
+          git -C /tmp/niri-virtual-3800 remote add origin \
+            https://github.com/willybarret/niri.git
+          git -C /tmp/niri-virtual-3800 fetch --depth 1 origin \
+            7fd585dd44ed67644977dd9561bb6e8b3837f8f7
+          git -C /tmp/niri-virtual-3800 checkout -q FETCH_HEAD
           git -C /tmp/niri-virtual-3800 rev-parse HEAD | tee artifacts/niri-noctalia-e2e/upstream-commit.txt
           grep -Fx '7fd585dd44ed67644977dd9561bb6e8b3837f8f7' \
             artifacts/niri-noctalia-e2e/upstream-commit.txt

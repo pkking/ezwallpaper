@@ -404,7 +404,10 @@ class PinnedNativeCacheTests(unittest.TestCase):
         self.assertLess(source_start, build_start)
         self.assertLess(build_start, restore_start)
         self.assertNotIn("\n        if:", source)
-        self.assertIn("git clone --depth 1 --branch wip/virtual-outputs", source)
+        self.assertIn("git -C /tmp/niri-virtual-3800 fetch --depth 1 origin", source)
+        self.assertIn("7fd585dd44ed67644977dd9561bb6e8b3837f8f7", source)
+        # The gate must not follow a moveable branch: the fork force-pushes it.
+        self.assertNotIn("--branch wip/virtual-outputs", source)
         self.assertIn("git -C /tmp/niri-virtual-3800 rev-parse HEAD", source)
         self.assertIn("grep -Fx '7fd585dd44ed67644977dd9561bb6e8b3837f8f7'", source)
         self.assertIn("if: steps.niri_cache.outputs.cache-hit != 'true'", build)
