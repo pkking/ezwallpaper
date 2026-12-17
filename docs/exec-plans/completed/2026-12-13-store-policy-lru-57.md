@@ -1,10 +1,10 @@
 # Opt-in store quota with LRU admission and atime recency
 
 Issue: #341
-Status: READY_FOR_REVIEW
+Status: COMPLETED
 Owner: agent
 Started: 2026-12-13
-Last checkpoint: 2026-12-13
+Last checkpoint: 2026-12-17
 
 ## Objective
 
@@ -69,7 +69,7 @@ touch a desktop or user files.
 - [x] Admission evicts least-recently-used unpinned entries until the store fits, then imports.
 - [x] A store without a policy file never evicts, preserving today's behaviour.
 - [x] Concurrent imports are serialized by the store lock; a leftover lock file does not block.
-- [x] Required CI passes at the final head (all four required checks success at 6683b8e; the non-required Noctalia E2E fails on upstream branch drift, recorded in Evidence log).
+- [x] Required CI and all jobs pass at the final head d1eafa3 (run 49856583303).
 
 ## Implementation slices
 
@@ -111,6 +111,9 @@ new ADR.
 - 2026-12-13: CLI smoke in a scratch store: `policy set --max-bytes 2500` then importing a third
   1000-byte file evicted the entry with the smaller `effective_millis` and left two entries;
   `policy clear` succeeded and `policy show` then exited 1.
+- 2026-12-17: PR #342 merged as 5f97849. All ten checks success at final head
+  d1eafa3 (run 49856583303); macOS platform tests passed after a runner-cancelled
+  attempt was re-run. Plan archived.
 - 2026-12-16: the shared E2E failure was fixed separately in PR #344 (merged as
   ed64a30): the job now fetches the pinned experimental niri commit by SHA instead of a
   moveable branch, and the E2E job passed at that PR's head. Master was merged into
@@ -155,7 +158,7 @@ and Windows. Then record the run URL in Completion. Blocker: none.
 
 ## Completion
 
-Final commit: pending
-CI run: pending
-E2E artifact: not applicable
-Remaining unassessed items: pending
+Final commit: 5f97849 (squash merge of PR #342; verified head d1eafa3)
+CI run: https://github.com/pkking/ezwallpaper/actions/runs/49856583303 (all ten checks success at d1eafa3; macOS job passed after a re-run of the runner-cancelled attempt)
+E2E artifact: CI-only virtual evidence for this change; no desktop or provider network run
+Remaining unassessed items: real atime behaviour on users' filesystems; rotation still does not read from the store, so recency reflects export access; an explicit gc apply and a background collector are not implemented
