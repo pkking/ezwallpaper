@@ -99,6 +99,11 @@ background collector or change defaults for stores without a policy.
   heuristic itself stays covered by `unmaintained_access_times_are_detected`. Also corrected ADR 0013's
   risk text: `list`/`inspect` verify by reading blobs, so the earlier claim that only `export` reads
   them was wrong, and verification reads may themselves refresh atime.
+- 2026-12-18: second CI failure (head 456d3bd) was `admission_refuses_when_every_unpinned_entry_is_pinned`
+  on macOS: verification reads refresh atime to a common recent second, so `unmaintained_reason` treated
+  a normal store as frozen and admission refused with a different error. The heuristic now flags only a
+  shared access second older than the newest write; the unit test covers both cases. Admission and GC
+  now proceed on macOS instead of failing closed for that artificial reason.
 - Gate review (after #335, #336, #342 for G-06): the offline store policy/eviction tests are the new evidence; real 4K composition and live provider conformance remain UNASSESSED. This slice completes the explicit-GC step of the already-accepted ADR 0013 and makes no claim about the G-06 end-to-end gate.
 - 2026-12-18: read `store.rs` — `preview_gc` sorts by size descending and has no atime/reason/policy-pin fields; `analyze_recency` is the shared LRU source; `remove_entry` deletes index row then blob.
 

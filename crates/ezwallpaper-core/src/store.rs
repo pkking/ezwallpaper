@@ -873,6 +873,12 @@ fn unmaintained_reason(samples: &[RecencySample]) -> Option<String> {
     if newest_written.saturating_sub(oldest_written) == 0 {
         return None;
     }
+    // A common access second at or after the newest write is normal: it is
+    // what reads set. A common access second that predates the newest write
+    // means the timestamp stopped advancing while writes continued.
+    if newest_written <= first_accessed {
+        return None;
+    }
     Some(format!(
         "every entry reports access second {} although writes span {} seconds; this filesystem does not appear to maintain access times",
         first_accessed,
@@ -1735,10 +1741,14 @@ mod tests {
         assert!(unmaintained_reason(&[sample(10, 10), sample(20, 20)]).is_none());
         // One entry is always usable.
         assert!(unmaintained_reason(&[sample(10, 10)]).is_none());
-        // Same access second but writes spread over time: not maintained.
-        let reason = unmaintained_reason(&[sample(50, 10), sample(50, 40)])
+        // A shared access second older than the newest write means the
+        // timestamp stopped advancing while writes continued.
+        let reason = unmaintained_reason(&[sample(10, 10), sample(10, 40)])
             .expect("frozen access times detected");
         assert!(reason.contains("does not appear to maintain access times"));
+        // A shared access second at or after the newest write is what a normal
+        // verification read produces, so it must not be treated as frozen.
+        assert!(unmaintained_reason(&[sample(50, 10), sample(50, 40)]).is_none());
         // Same access second and writes in the same second: nothing to rank yet,
         // and the entry-level nanos still order it deterministically.
         assert!(unmaintained_reason(&[sample(50, 50), sample(50, 50)]).is_none());
