@@ -359,7 +359,7 @@ The new `list` command enumerates verified, unique content IDs in sorted order a
 
 The optional `list --json` produces a separately versioned inventory (not WallpaperManifest v1): `{"schema_version":1,"entries":[{"content_id":"sha256:<64-hex>","size_bytes":3}]}`. An empty initialized store yields `"entries":[]`. Corrupt entries cause a nonzero exit and no partial JSON output. The existing default text format remains unchanged.
 
-The Core API exposes `WallpaperStore::{init,open,import_file,import_file_with_policy,list,inspect,export,policy,set_policy,clear_policy,analyze_recency}` and `StoreInventory::new(&entries)`. There is still no background collector, no daemon, no automatic expiry, no migration and no deletion outside a store that has opted in, so do not manually edit managed blobs. Headless CI verifies data safety, not race-free isolation from hostile concurrent filesystem actors or full crash durability.
+The Core API exposes `WallpaperStore::{init,open,import_file,import_file_with_policy,list,inspect,export,policy,set_policy,clear_policy,analyze_recency,preview_gc,apply_gc}` and `StoreInventory::new(&entries)`. There is still no background collector, no daemon, no automatic expiry, no migration and no deletion outside a store that has opted in, so do not manually edit managed blobs. Headless CI verifies data safety, not race-free isolation from hostile concurrent filesystem actors or full crash durability.
 
 ### Opt-in capacity policy with LRU eviction
 
@@ -378,3 +378,17 @@ Capacity counts **unique verified payload bytes**, not disk allocation, index ov
 Eviction refuses rather than guesses. It stops with an error when access times are unreadable or evidently not maintained, and never frees entries from an unmarked directory, a legacy `--dir` or a user export. Delete semantics are audited: `cacache` 13.x has no single delete call, so the index row is removed before its blob, and a half-failure is reported instead of claiming reclaimed space.
 
 **Recency caveat:** rotation does not read from the store, so a blob's access time tracks explicit `export` access rather than what is currently on screen, and Linux `relatime`/`noatime` and Windows NTFS commonly stop maintaining access times. ADR 0013 records this as an accepted limitation; a future ADR may replace the filesystem timestamp with an application-recorded one.
+
+Explicit collection uses the same LRU ranking:
+
+```bash
+# Read-only plan: candidates, reasons, atime, protected pins; changes nothing
+ezwallpaper store --root ./managed-wallpapers gc
+ezwallpaper store --root ./managed-wallpapers gc --max-bytes 500000000 --json
+ezwallpaper store --root ./managed-wallpapers gc --dry-run
+
+# Delete only when explicitly requested
+ezwallpaper store --root ./managed-wallpapers gc --apply
+```
+
+`gc --max-bytes` defaults to the policy's `max_bytes`; without a policy the flag is required. The plan protects policy pins plus any explicit `--pin` and picks candidates in the same least-recently-used order admission uses, deleting the index row before the blob under the store lock. `gc --dry-run` (the default) never writes. `--apply` recomputes the plan under the lock rather than trusting an earlier preview, and refuses when access times are unanalysable. The report fields are `status` (`READ_ONLY_GC_PREVIEW` or `GC_APPLIED`), `verified_total_bytes`, `protected_pinned_ids`, `suggested_candidates` (each with `content_id`, `size_bytes`, `accessed_millis`, `effective_millis`, `reason`), `suggested_reclaim_bytes`, `remaining_over_budget_bytes`, `analyzable` and `deletes_performed`. The legacy `gc-preview` command uses the same ranking and report.

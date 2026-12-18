@@ -1,8 +1,8 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use ezwallpaper_core::{
-    derive_image, probe_image, store::EvictionPolicy, store::StorePolicy, BingProvider,
-    DerivedFormat, FitMode, GetImgUrl, Orientation, PexelProvider, StoreInventory,
+    derive_image, probe_image, store::EvictionPolicy, store::StoreGcPreview, store::StorePolicy,
+    BingProvider, DerivedFormat, FitMode, GetImgUrl, Orientation, PexelProvider, StoreInventory,
     WallhavenProvider, WallpaperAsset, WallpaperManager, WallpaperManifest, WallpaperStore,
 };
 use log::debug;
@@ -227,15 +227,34 @@ enum StoreOperation {
         #[arg(long)]
         json: bool,
     },
-    /// Preview space savings without deleting anything; requires explicit pins.
+    /// Read-only GC plan using the shared LRU ranking (legacy name for
+    /// `store gc --dry-run`).
     GcPreview {
-        /// Requested capacity target in bytes, not a persistent store policy.
+        /// Requested capacity target in bytes.
         #[arg(long)]
         max_bytes: u64,
         /// Explicit content IDs to protect (must exist in the verified store).
         #[arg(long = "pin")]
         pinned: Vec<String>,
         /// Print a versioned JSON read-only report.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Explicit garbage collection: a read-only plan unless --apply is given.
+    Gc {
+        /// Requested capacity target in bytes; defaults to the policy max_bytes.
+        #[arg(long)]
+        max_bytes: Option<u64>,
+        /// Explicit content IDs to protect (must exist in the verified store).
+        #[arg(long = "pin")]
+        pinned: Vec<String>,
+        /// Report the plan without deleting anything (the default).
+        #[arg(long, conflicts_with = "apply")]
+        dry_run: bool,
+        /// Delete the plan's candidates. Nothing is removed without this flag.
+        #[arg(long, conflicts_with = "dry_run")]
+        apply: bool,
+        /// Print a versioned JSON report.
         #[arg(long)]
         json: bool,
     },
@@ -285,6 +304,42 @@ enum PolicyOperation {
     Clear,
 }
 
+fn print_gc_report(report: &StoreGcPreview, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(report)?);
+        return Ok(());
+    }
+    println!(
+        "verified={} bytes, protected_pins={} bytes, candidates={} bytes ({} entries), remaining_over_budget={} bytes{}",
+        report.verified_total_bytes,
+        report.protected_pinned_bytes,
+        report.suggested_reclaim_bytes,
+        report.suggested_candidates.len(),
+        report.remaining_over_budget_bytes,
+        if report.deletes_performed {
+            " (deleted)"
+        } else {
+            " (read-only)"
+        }
+    );
+    if !report.analyzable {
+        println!(
+            "analyzable=false: {}",
+            report
+                .recency_reason
+                .as_deref()
+                .unwrap_or("access times are not usable")
+        );
+    }
+    for entry in &report.suggested_candidates {
+        println!(
+            "{}\t{} bytes\teffective_millis={}\t{}",
+            entry.content_id, entry.size_bytes, entry.effective_millis, entry.reason
+        );
+    }
+    Ok(())
+}
+
 fn run_store(root: &std::path::Path, operation: &StoreOperation) -> Result<()> {
     if matches!(operation, StoreOperation::Init) {
         WallpaperStore::init(root)?;
@@ -314,23 +369,34 @@ fn run_store(root: &std::path::Path, operation: &StoreOperation) -> Result<()> {
             json,
         } => {
             let preview = store.preview_gc(*max_bytes, pinned)?;
-            if *json {
-                println!("{}", serde_json::to_string_pretty(&preview)?);
-            } else {
-                println!(
-                    "verified={} bytes, pinned={} bytes, suggested={} bytes, remaining_over_budget={} bytes (read-only; NOT safe to delete)",
-                    preview.verified_total_bytes,
-                    preview.supplied_pinned_bytes,
-                    preview.suggested_reclaim_bytes,
-                    preview.remaining_over_budget_bytes
-                );
-                for entry in &preview.suggested_candidates {
-                    println!(
-                        "{}\t{} bytes\tSUGGESTION ONLY",
-                        entry.content_id, entry.size_bytes
-                    );
+            print_gc_report(&preview, *json)?;
+        }
+        StoreOperation::Gc {
+            max_bytes,
+            pinned,
+            dry_run: _,
+            apply,
+            json,
+        } => {
+            let limit = match max_bytes {
+                Some(limit) => *limit,
+                None => {
+                    store
+                        .policy()?
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "--max-bytes is required when the store has no retention policy"
+                            )
+                        })?
+                        .max_bytes
                 }
-            }
+            };
+            let report = if *apply {
+                store.apply_gc(limit, pinned)?
+            } else {
+                store.preview_gc(limit, pinned)?
+            };
+            print_gc_report(&report, *json)?;
         }
         StoreOperation::Import { path } => {
             let outcome = store.import_file_with_policy(path)?;
