@@ -54,7 +54,20 @@ impl<'a> StoreInventory<'a> {
     }
 }
 
-/// A conservative, ephemeral suggestion; candidates are NOT safe-to-delete.
+/// One candidate in a GC plan, ordered by the same recency ranking admission
+/// uses: least-recently-used first.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct GcCandidate {
+    pub content_id: String,
+    pub size_bytes: u64,
+    pub accessed_millis: u64,
+    pub effective_millis: u64,
+    /// Why this entry is in the plan.
+    pub reason: &'static str,
+}
+
+/// A GC plan. Read-only unless produced by `apply_gc`, which marks
+/// `deletes_performed`.
 #[derive(Debug, serde::Serialize)]
 pub struct StoreGcPreview {
     pub schema_version: u32,
@@ -64,10 +77,14 @@ pub struct StoreGcPreview {
     pub verified_entry_count: usize,
     pub supplied_pinned_ids: Vec<String>,
     pub supplied_pinned_bytes: u64,
-    pub suggested_candidates: Vec<StoredWallpaper>,
+    pub protected_pinned_ids: Vec<String>,
+    pub protected_pinned_bytes: u64,
+    pub suggested_candidates: Vec<GcCandidate>,
     pub suggested_reclaim_bytes: u64,
     pub estimated_remaining_bytes: u64,
     pub remaining_over_budget_bytes: u64,
+    pub analyzable: bool,
+    pub recency_reason: Option<String>,
     pub deletes_performed: bool,
     pub active_references_verified: bool,
 }
@@ -200,68 +217,137 @@ impl WallpaperStore {
         Ok(unique.into_values().collect())
     }
 
-    /// Produce a deterministic no-write capacity preview over a fully
-    /// validated inventory. Only EXPLICIT pinned IDs are protected. Live
-    /// rotation, login screen and video-player references are NOT discovered.
-    /// Never pass these suggestions to an unreviewed remover.
+    /// Produce a deterministic read-only GC plan over a fully validated
+    /// inventory. Candidates share the admission-time LRU recency ranking;
+    /// explicit pins and policy pins are protected. Nothing is modified.
     pub fn preview_gc(&self, max_bytes: u64, pinned: &[String]) -> Result<StoreGcPreview> {
-        let entries = self.list()?;
-        let mut existing = BTreeMap::new();
-        let mut total = 0u64;
-        for entry in entries {
-            total = total
-                .checked_add(entry.size_bytes)
-                .context("verified store inventory exceeds u64 accounting range")?;
-            existing.insert(entry.content_id.clone(), entry);
-        }
-        let mut protected = BTreeSet::new();
-        let mut pinned_bytes = 0u64;
+        self.gc_plan(max_bytes, pinned, false)
+    }
+
+    /// Execute an explicit GC. Eligibility is recomputed under the store-scoped
+    /// lock immediately before deletion, so a stale preview is never applied.
+    /// Refuses to delete when access times are not analysable.
+    pub fn apply_gc(&self, max_bytes: u64, pinned: &[String]) -> Result<StoreGcPreview> {
+        let _lock = self.lock()?;
+        self.gc_plan(max_bytes, pinned, true)
+    }
+
+    fn gc_plan(&self, max_bytes: u64, pinned: &[String], apply: bool) -> Result<StoreGcPreview> {
+        let report = self.analyze_recency()?;
+        self.gc_plan_from_report(&report, max_bytes, pinned, apply)
+    }
+
+    fn gc_plan_from_report(
+        &self,
+        report: &RecencyReport,
+        max_bytes: u64,
+        pinned: &[String],
+        apply: bool,
+    ) -> Result<StoreGcPreview> {
+        let mut explicit = BTreeSet::new();
         for id in pinned {
             validate_id(id)?;
-            let entry = existing
-                .get(id)
+            explicit.insert(id.clone());
+        }
+        let entries: BTreeMap<&str, &RecencyEntry> = report
+            .entries
+            .iter()
+            .map(|entry| (entry.content_id.as_str(), entry))
+            .collect();
+        let mut supplied_pinned_ids = Vec::new();
+        let mut supplied_pinned_bytes = 0u64;
+        for id in &explicit {
+            let entry = entries
+                .get(id.as_str())
                 .context("pinned content ID missing from verified store")?;
-            if protected.insert(id.clone()) {
-                pinned_bytes = pinned_bytes
+            supplied_pinned_ids.push(id.clone());
+            supplied_pinned_bytes = supplied_pinned_bytes
+                .checked_add(entry.size_bytes)
+                .context("pinned store content exceeds u64 accounting range")?;
+        }
+        // Policy pins are already flagged by `analyze_recency`; explicit pins
+        // are added here so both kinds protect the same set.
+        let mut protected_ids = BTreeSet::new();
+        let mut protected_pinned_bytes = 0u64;
+        for entry in &report.entries {
+            if entry.pinned || explicit.contains(&entry.content_id) {
+                protected_ids.insert(entry.content_id.clone());
+                protected_pinned_bytes = protected_pinned_bytes
                     .checked_add(entry.size_bytes)
                     .context("pinned store content exceeds u64 accounting range")?;
             }
         }
-        let verified_entry_count = existing.len();
-        let mut unprotected: Vec<_> = existing
-            .into_values()
-            .filter(|entry| !protected.contains(&entry.content_id))
-            .collect();
-        // Largest-first is a transparent deterministic estimate, NOT an
-        // eviction policy based on age/usage or active consumer references.
-        unprotected.sort_by(|left, right| {
-            right
-                .size_bytes
-                .cmp(&left.size_bytes)
-                .then_with(|| left.content_id.cmp(&right.content_id))
-        });
-        let mut remaining = total;
+        let verified_entry_count = report.verified_entry_count;
+        let verified_total_bytes = report.verified_total_bytes;
+        let analyzable = report.analyzable;
+        let recency_reason = report.reason.clone();
+        let mut remaining = verified_total_bytes;
         let mut candidates = Vec::new();
-        for entry in unprotected {
-            if remaining <= max_bytes {
-                break;
+        if analyzable {
+            for entry in &report.entries {
+                if remaining <= max_bytes {
+                    break;
+                }
+                if protected_ids.contains(&entry.content_id) {
+                    continue;
+                }
+                remaining = remaining
+                    .checked_sub(entry.size_bytes)
+                    .context("store accounting underflow while planning GC")?;
+                candidates.push(GcCandidate {
+                    content_id: entry.content_id.clone(),
+                    size_bytes: entry.size_bytes,
+                    accessed_millis: entry.accessed_millis,
+                    effective_millis: entry.effective_millis,
+                    reason: "least-recently-used; store exceeds max_bytes",
+                });
             }
-            remaining -= entry.size_bytes;
-            candidates.push(entry);
         }
+        let deletes_performed = if apply {
+            if !analyzable {
+                bail!(
+                    "refusing to apply GC: {}",
+                    recency_reason
+                        .clone()
+                        .unwrap_or_else(|| "access times are not usable".to_string())
+                );
+            }
+            let victims: Vec<StoredWallpaper> = candidates
+                .iter()
+                .map(|candidate| StoredWallpaper {
+                    content_id: candidate.content_id.clone(),
+                    size_bytes: candidate.size_bytes,
+                })
+                .collect();
+            for victim in &victims {
+                self.remove_entry(victim)?;
+            }
+            !victims.is_empty()
+        } else {
+            false
+        };
+        let suggested_reclaim_bytes = verified_total_bytes.saturating_sub(remaining);
         Ok(StoreGcPreview {
             schema_version: 1,
-            status: "READ_ONLY_UNSAFE_TO_DELETE_PREVIEW",
+            status: if apply {
+                "GC_APPLIED"
+            } else {
+                "READ_ONLY_GC_PREVIEW"
+            },
             max_bytes,
-            verified_total_bytes: total,
+            verified_total_bytes,
             verified_entry_count,
-            supplied_pinned_ids: protected.into_iter().collect(),
-            supplied_pinned_bytes: pinned_bytes,
-            suggested_reclaim_bytes: total - remaining,
+            supplied_pinned_ids,
+            supplied_pinned_bytes,
+            protected_pinned_ids: protected_ids.into_iter().collect(),
+            protected_pinned_bytes,
             suggested_candidates: candidates,
+            suggested_reclaim_bytes,
             estimated_remaining_bytes: remaining,
             remaining_over_budget_bytes: remaining.saturating_sub(max_bytes),
-            deletes_performed: false,
+            analyzable,
+            recency_reason,
+            deletes_performed,
             active_references_verified: false,
         })
     }
@@ -357,6 +443,7 @@ pub struct RecencyReport {
     pub analyzable: bool,
     pub reason: Option<String>,
     pub verified_total_bytes: u64,
+    pub verified_entry_count: usize,
     pub entries: Vec<RecencyEntry>,
 }
 
@@ -460,14 +547,17 @@ impl WallpaperStore {
             .map(|policy| policy.pinned.iter().cloned().collect())
             .unwrap_or_default();
         let entries = self.list()?;
-        let cache = self.cache_dir();
-        let mut samples = Vec::new();
-        let mut reason: Option<String> = None;
+        let verified_entry_count = entries.len();
         let mut total = 0u64;
-        for entry in entries {
+        for entry in &entries {
             total = total
                 .checked_add(entry.size_bytes)
                 .context("verified store inventory exceeds u64 accounting range")?;
+        }
+        let cache = self.cache_dir();
+        let mut samples = Vec::new();
+        let mut reason: Option<String> = None;
+        for entry in entries {
             let metadata = match cacache::metadata_sync(&cache, &entry.content_id)
                 .context("cannot read Core store index during recency analysis")?
             {
@@ -534,6 +624,7 @@ impl WallpaperStore {
             analyzable,
             reason,
             verified_total_bytes: total,
+            verified_entry_count,
             entries,
         })
     }
@@ -780,6 +871,12 @@ fn unmaintained_reason(samples: &[RecencySample]) -> Option<String> {
         .max()
         .unwrap_or(0);
     if newest_written.saturating_sub(oldest_written) == 0 {
+        return None;
+    }
+    // A common access second at or after the newest write is normal: it is
+    // what reads set. A common access second that predates the newest write
+    // means the timestamp stopped advancing while writes continued.
+    if newest_written <= first_accessed {
         return None;
     }
     Some(format!(
@@ -1340,7 +1437,7 @@ mod tests {
         assert!(hash_copy(BrokenInput, io::sink()).is_err());
     }
     #[test]
-    fn read_only_gc_preview_protects_pins_and_orders_largest_candidates() {
+    fn read_only_gc_preview_protects_pins_and_uses_the_shared_recency_ranking() {
         let (temp, store) = fixture();
         let files = [
             ("small", b"12".as_slice()),
@@ -1355,19 +1452,40 @@ mod tests {
         }
         let root = store.root.clone();
         let before = store.list().expect("verified inventory");
+        let report = store.analyze_recency().expect("recency");
         let preview = store
             .preview_gc(5, &[ids[0].clone()])
             .expect("read-only preview");
         assert_eq!(preview.verified_entry_count, 3);
         assert_eq!(preview.verified_total_bytes, 12);
         assert_eq!(preview.supplied_pinned_bytes, 2);
+        assert_eq!(preview.supplied_pinned_ids, vec![ids[0].clone()]);
         assert_eq!(preview.suggested_candidates.len(), 2);
-        assert_eq!(preview.suggested_candidates[0].content_id, ids[2]);
+        // The candidate order must be the recency order with the pin removed,
+        // i.e. the same ranking admission-time eviction uses.
+        let expected: Vec<String> = report
+            .entries
+            .iter()
+            .filter(|entry| entry.content_id != ids[0])
+            .take(2)
+            .map(|entry| entry.content_id.clone())
+            .collect();
+        let actual: Vec<String> = preview
+            .suggested_candidates
+            .iter()
+            .map(|candidate| candidate.content_id.clone())
+            .collect();
+        assert_eq!(actual, expected, "preview must share the admission ranking");
         assert_eq!(preview.suggested_reclaim_bytes, 10);
         assert_eq!(preview.estimated_remaining_bytes, 2);
         assert_eq!(preview.remaining_over_budget_bytes, 0);
+        assert!(preview.analyzable);
         assert!(!preview.deletes_performed);
         assert!(!preview.active_references_verified);
+        for candidate in &preview.suggested_candidates {
+            assert!(candidate.reason.contains("least-recently-used"));
+            assert!(candidate.effective_millis >= candidate.accessed_millis);
+        }
         assert_eq!(store.list().expect("same inventory"), before);
         assert!(root.join(".ezwallpaper-store").exists());
     }
@@ -1383,6 +1501,7 @@ mod tests {
             .preview_gc(0, &[id.clone(), id.clone()])
             .expect("deduplicate explicit pins");
         assert_eq!(all_pinned.supplied_pinned_ids, vec![id.clone()]);
+        assert_eq!(all_pinned.protected_pinned_ids, vec![id.clone()]);
         assert_eq!(all_pinned.suggested_reclaim_bytes, 0);
         assert_eq!(all_pinned.remaining_over_budget_bytes, 7);
         assert!(all_pinned.suggested_candidates.is_empty());
@@ -1394,6 +1513,7 @@ mod tests {
         assert!(below_budget.suggested_candidates.is_empty());
         assert_eq!(fs::read(&source).expect("source unchanged"), b"content");
     }
+
     fn temp_store() -> (tempfile::TempDir, WallpaperStore) {
         let dir = tempfile::tempdir().expect("temp dir");
         let store = WallpaperStore::init(dir.path().join("store")).expect("init store");
@@ -1621,10 +1741,14 @@ mod tests {
         assert!(unmaintained_reason(&[sample(10, 10), sample(20, 20)]).is_none());
         // One entry is always usable.
         assert!(unmaintained_reason(&[sample(10, 10)]).is_none());
-        // Same access second but writes spread over time: not maintained.
-        let reason = unmaintained_reason(&[sample(50, 10), sample(50, 40)])
+        // A shared access second older than the newest write means the
+        // timestamp stopped advancing while writes continued.
+        let reason = unmaintained_reason(&[sample(10, 10), sample(10, 40)])
             .expect("frozen access times detected");
         assert!(reason.contains("does not appear to maintain access times"));
+        // A shared access second at or after the newest write is what a normal
+        // verification read produces, so it must not be treated as frozen.
+        assert!(unmaintained_reason(&[sample(50, 10), sample(50, 40)]).is_none());
         // Same access second and writes in the same second: nothing to rank yet,
         // and the entry-level nanos still order it deterministically.
         assert!(unmaintained_reason(&[sample(50, 50), sample(50, 50)]).is_none());
@@ -1779,5 +1903,111 @@ mod tests {
             "unexpected error: {}",
             err
         );
+    }
+    #[test]
+    fn gc_apply_deletes_the_least_recently_used_candidates() {
+        let (dir, store) = temp_store();
+        let first = write_file(dir.path(), "a.bin", &[1u8; 1_000]);
+        let second = write_file(dir.path(), "b.bin", &[2u8; 1_000]);
+        let third = write_file(dir.path(), "c.bin", &[3u8; 1_000]);
+        store.import_file(&first).expect("import a");
+        store.import_file(&second).expect("import b");
+        store.import_file(&third).expect("import c");
+
+        let report = store.analyze_recency().expect("recency");
+        let victim = report.entries[0].content_id.clone();
+        let preview = store.preview_gc(2_500, &[]).expect("preview");
+        assert_eq!(preview.suggested_candidates.len(), 1);
+        assert_eq!(preview.suggested_candidates[0].content_id, victim);
+
+        let outcome = store.apply_gc(2_500, &[]).expect("apply");
+        assert_eq!(outcome.status, "GC_APPLIED");
+        assert!(outcome.deletes_performed);
+        assert_eq!(outcome.suggested_candidates.len(), 1);
+        assert_eq!(outcome.suggested_candidates[0].content_id, victim);
+        assert_eq!(outcome.estimated_remaining_bytes, 2_000);
+        assert_eq!(outcome.remaining_over_budget_bytes, 0);
+        assert!(store.inspect(&victim).is_err());
+        assert_eq!(store.list().expect("list").len(), 2);
+
+        // Under budget again: a second call does not delete anything.
+        let again = store.apply_gc(2_500, &[]).expect("second apply");
+        assert!(!again.deletes_performed);
+        assert!(again.suggested_candidates.is_empty());
+    }
+
+    #[test]
+    fn gc_keeps_policy_and_explicit_pins() {
+        let (dir, store) = temp_store();
+        let first = write_file(dir.path(), "a.bin", &[1u8; 1_000]);
+        let second = write_file(dir.path(), "b.bin", &[2u8; 1_000]);
+        let third = write_file(dir.path(), "c.bin", &[3u8; 1_000]);
+        store.import_file(&first).expect("import a");
+        store.import_file(&second).expect("import b");
+        store.import_file(&third).expect("import c");
+
+        let report = store.analyze_recency().expect("recency");
+        let oldest = report.entries[0].content_id.clone();
+        let middle = report.entries[1].content_id.clone();
+        let newest = report.entries[2].content_id.clone();
+
+        store
+            .set_policy(&policy_with(2_500, vec![oldest.clone()]))
+            .expect("policy with a durable pin");
+        let preview = store
+            .preview_gc(2_500, std::slice::from_ref(&middle))
+            .expect("preview with explicit pin");
+        assert_eq!(preview.supplied_pinned_ids, vec![middle.clone()]);
+        let protected = preview.protected_pinned_ids.clone();
+        assert!(protected.contains(&oldest) && protected.contains(&middle));
+        assert_eq!(preview.suggested_candidates.len(), 1);
+        assert_eq!(preview.suggested_candidates[0].content_id, newest);
+
+        let outcome = store
+            .apply_gc(2_500, std::slice::from_ref(&middle))
+            .expect("apply with pins");
+        assert!(outcome.deletes_performed);
+        assert_eq!(outcome.suggested_candidates[0].content_id, newest);
+        assert!(store.inspect(&oldest).is_ok());
+        assert!(store.inspect(&middle).is_ok());
+        assert!(store.inspect(&newest).is_err());
+    }
+
+    #[test]
+    fn gc_apply_rejects_a_missing_explicit_pin_without_deleting() {
+        let (dir, store) = temp_store();
+        let first = write_file(dir.path(), "a.bin", &[4u8; 1_000]);
+        store.import_file(&first).expect("import");
+        let before = store.list().expect("list");
+        let missing = format!("sha256:{}", "0".repeat(64));
+        let err = store
+            .apply_gc(1, &[missing])
+            .expect_err("missing pin rejected before deletion");
+        assert!(format!("{}", err).contains("pinned content ID missing"));
+        assert_eq!(store.list().expect("unchanged"), before);
+    }
+
+    #[test]
+    fn gc_plan_refuses_to_rank_an_unanalysable_report() {
+        let (_dir, store) = temp_store();
+        let report = RecencyReport {
+            schema_version: 1,
+            analyzable: false,
+            reason: Some("test: access times are not maintained".to_string()),
+            verified_total_bytes: 0,
+            verified_entry_count: 0,
+            entries: Vec::new(),
+        };
+        let preview = store
+            .gc_plan_from_report(&report, 0, &[], false)
+            .expect("preview of an unanalysable report");
+        assert!(!preview.analyzable);
+        assert!(preview.suggested_candidates.is_empty());
+        assert!(!preview.deletes_performed);
+
+        let err = store
+            .gc_plan_from_report(&report, 0, &[], true)
+            .expect_err("apply must refuse an unanalysable report");
+        assert!(format!("{}", err).contains("refusing to apply GC"));
     }
 }

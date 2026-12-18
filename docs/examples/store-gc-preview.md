@@ -1,34 +1,54 @@
-# Owned CAS read-only retention preview (Issue #57)
+# Owned CAS explicit GC and read-only plan (Issue #57)
 
-This is **not a garbage collector**. Use only a separately initialized
-`ezwallpaper store --root` directory (ADR 0003), never the legacy
-`--dir` or a user-managed Pictures folder. The command reads the existing
-verified CAS inventory and estimates capacity pressure without modifying
-files, the index or store metadata.
+Use only a separately initialized `ezwallpaper store --root` directory
+(ADR 0003), never the legacy `--dir` or a user-managed Pictures folder.
+Both the plan and the deletion work inside that store only.
+
+## Read-only plan
 
 ```sh
-ezwallpaper store --root ./managed-wallpapers gc-preview \\
-  --max-bytes 500000000 --pin sha256:REPLACE_WITH_REAL_EXISTING_DIGEST --json
+ezwallpaper store --root ./managed-wallpapers gc --dry-run
+ezwallpaper store --root ./managed-wallpapers gc --max-bytes 500000000 --json
+ezwallpaper store --root ./managed-wallpapers gc-preview \
+  --max-bytes 500000000 --pin sha256:<64-hex-digest> --json
 ```
 
-The selected `--pin` IDs **must exist** and pass SHA-256 validation. Repeat
-`--pin` for each current/rotation/greeter/video-dependent asset you have
-independently identified. Without complete reference discovery, unknown
-external consumer references are **not protected**. The command cannot
-determine whether a candidate is safe for deletion. It therefore emits
-`READ_ONLY_UNSAFE_TO_DELETE_PREVIEW`,
-`deletes_performed: false`, and
-`active_references_verified: false`.
+`gc` without `--apply` (or with `--dry-run`) is read-only: it verifies the
+inventory, reads the CAS blob access time, and reports what it would do. It
+never modifies files, the index or store metadata. `--max-bytes` defaults to
+the policy's `max_bytes`; without a policy it is required.
 
-The preview sorts only explicitly unpinned entries by descending verified
-byte size and then by content ID. It suggests enough candidates to reach
-`--max-bytes` if possible; it reports retained pin bytes and any remaining
-pressure if protected entries alone exceed the budget. This is not an LRU or
-age-based retention policy, nor a promised cleanup order. `--max-bytes`
-is an **ephemeral planning target**, not a disk quota, temp-stage budget, or
-new persistent CAS configuration. No command for actual deletion is added.
+## Explicit deletion
 
-Future GC requires a separately reviewed provenance/reference schema,
-transaction-safe pin tracking, concurrency coordination with import and
-rotation, a migration/rollback design, and an explicit ADR. Until then, do
-not automatically delete these suggested entries.
+```sh
+ezwallpaper store --root ./managed-wallpapers gc --apply
+```
+
+Deletion happens only with `--apply`. Under the store-scoped lock the command
+recomputes the plan from the current inventory; a previously printed plan is
+not trusted − then removes the index row before its blob. It refuses to apply
+when access times are unreadable or evidently unmaintained, and it reports a
+half-failure instead of claiming reclaimed space.
+
+## Ranking and pins
+
+Candidates are ordered by the same recency ranking admission-time eviction
+uses: the CAS blob's access time, effective value `max(atime, mtime)`, with the
+content ID as a deterministic tie-breaker. Policy `pinned` IDs and any explicit
+`--pin` always outrank recency and are never deleted. A selected candidate's
+report carries `accessed_millis`, `effective_millis` and a `reason`.
+
+The report fields are `status` (`READ_ONLY_GC_PREVIEW` or `GC_APPLIED`),
+`verified_total_bytes`, `protected_pinned_ids`, `suggested_candidates`,
+`suggested_reclaim_bytes`, `estimated_remaining_bytes`,
+`remaining_over_budget_bytes`, `analyzable`, `recency_reason`,
+`deletes_performed` and `active_references_verified`.
+
+## Limits
+
+`active_references_verified` is always false: only the CAS blob's atime and
+explicit/policy pins are considered. Rotation does not read from the store and
+many filesystems (`relatime`, `noatime`, NTFS) do not maintain access times, so
+recency can be wrong for content that is actually in use. ADR 0013 records
+this as an accepted limitation. Unknown external consumer references and
+anything outside this store are never protected by this command.
