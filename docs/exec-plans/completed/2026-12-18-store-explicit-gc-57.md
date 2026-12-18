@@ -1,7 +1,7 @@
 # Explicit store GC sharing the LRU recency ranking
 
 Issue: #347
-Status: VERIFYING
+Status: COMPLETED
 Owner: agent
 Started: 2026-12-18
 Last checkpoint: 2026-12-18
@@ -65,7 +65,7 @@ Tests are offline and never touch a desktop.
 - [x] Explicit and policy pins survive a GC.
 - [x] The legacy `gc-preview` uses the same ranking.
 - [x] Docs describe the dry-run/apply contract and the atime caveat.
-- [ ] Required CI passes at the final head.
+- [x] Required CI passed at the verified head dec127a (run 50302838406); the squash merge is bd4eb33.
 
 ## Implementation slices
 
@@ -104,21 +104,28 @@ background collector or change defaults for stores without a policy.
   a normal store as frozen and admission refused with a different error. The heuristic now flags only a
   shared access second older than the newest write; the unit test covers both cases. Admission and GC
   now proceed on macOS instead of failing closed for that artificial reason.
+- 2026-12-18: PR #348 merged as bd4eb33; all ten checks success at final head
+  dec127a (run 50302838406). Plan completed in a follow-up PR because the
+  inline-completion rule (#349) landed after this implementation merged.
 - Gate review (after #335, #336, #342 for G-06): the offline store policy/eviction tests are the new evidence; real 4K composition and live provider conformance remain UNASSESSED. This slice completes the explicit-GC step of the already-accepted ADR 0013 and makes no claim about the G-06 end-to-end gate.
 - 2026-12-18: read `store.rs` — `preview_gc` sorts by size descending and has no atime/reason/policy-pin fields; `analyze_recency` is the shared LRU source; `remove_entry` deletes index row then blob.
 
 ## Deviations and discoveries
 
-None yet.
+- 2026-12-18: the implementation PR #348 merged as bd4eb33 before the inline
+  completion rule (#349) existed, so this plan was completed in a follow-up
+  completion PR as the rule still allows for that case.
+- 2026-12-18: the macOS platform job was cancelled by the runner several times
+  during the PR's CI; reruns passed. Unrelated to the change.
 
 ## Resume from here
 
-Open the PR and run `gh pr checks <PR>` at its head. Expected: all required
-checks success. Then record the run URL in Completion. Blocker: none.
+Nothing remains for this plan. Merge this completion PR; `Closes #347` in its
+body closes the Issue. Blocker: none.
 
 ## Completion
 
-Final commit: pending
-CI run: pending
+Final commit: bd4eb33 (squash merge of PR #348; verified head dec127a)
+CI run: https://github.com/pkking/ezwallpaper/actions/runs/50302838406 (success at dec127a)
 E2E artifact: not applicable
-Remaining unassessed items: pending
+Remaining unassessed items: real atime behaviour on users' filesystems; rotation still does not read from the store; provenance and reference integration remain open under #57
