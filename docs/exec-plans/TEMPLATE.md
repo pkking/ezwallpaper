@@ -83,4 +83,4 @@ CI run: pending
 E2E artifact: pending or not applicable
 Remaining unassessed items: pending
 
-Before moving to completed/, check all acceptance criteria/slices, record actual final-revision CI evidence and leave the Issue open until the completion PR merges.
+Before moving to completed/, check all acceptance criteria/slices and record the actual final-revision CI evidence. This can happen in the implementation PR after its required checks pass; put `Closes #N` in the PR body so the merge closes the Issue, and leave the Issue open until the PR that completes the plan merges.

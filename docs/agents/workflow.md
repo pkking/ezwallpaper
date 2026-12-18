@@ -24,7 +24,7 @@ PLANNING -> IMPLEMENTING -> VERIFYING -> COMPLETED
 
 From any unfinished state: PAUSED, BLOCKED_DECISION, BLOCKED_EVIDENCE.
 
-Unfinished work always stays in docs/exec-plans/active/. Move to completed/ only after the required CI result for the final implementation revision exists. A completion-only PR may link a completed plan; do not close the Issue until it merges.
+Unfinished work stays in docs/exec-plans/active/. Move to completed/ only after the required CI result for the final implementation revision exists. The implementation PR may then complete its own plan in a final commit: move it to completed/, set Status: COMPLETED, and fill Completion with the verified code revision and its CI run. Put `Closes #N` in the PR body so the merge closes the Issue; the head that contains the completion commit must also pass the required checks. A completion-only PR remains valid when the implementation merged separately; close the Issue when that PR merges.
 
 ## Before code
 
@@ -54,8 +54,8 @@ Request a decision only when user-visible CLI/API semantics, security, permanent
 3. PR includes Issue and Plan lines, scope, test evidence, risks and outstanding checks.
 4. CI checks are required evidence for the **head SHA**. A previous green SHA does not validate later edits.
 5. Resolve review and failure feedback; update plan and rerun checks.
-6. Record the finished revision and CI run; archive plan in a follow-up completion PR if necessary.
-7. Close Issue only after completion PR merges. Human-owned repository Ruleset must be configured independently.
+6. Once the required checks pass, record the verified revision and CI run and complete the plan in the same PR (status COMPLETED, moved to completed/); the completion commit's head must also pass the required checks.
+7. The merge closes the linked Issue via `Closes #N`. A separate completion PR is allowed if the implementation merged without one; close the Issue when that PR merges. Human-owned repository Ruleset must be configured independently.
 
 ## If interrupted
 
