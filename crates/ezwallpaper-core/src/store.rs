@@ -233,12 +233,22 @@ impl WallpaperStore {
     }
 
     fn gc_plan(&self, max_bytes: u64, pinned: &[String], apply: bool) -> Result<StoreGcPreview> {
+        let report = self.analyze_recency()?;
+        self.gc_plan_from_report(&report, max_bytes, pinned, apply)
+    }
+
+    fn gc_plan_from_report(
+        &self,
+        report: &RecencyReport,
+        max_bytes: u64,
+        pinned: &[String],
+        apply: bool,
+    ) -> Result<StoreGcPreview> {
         let mut explicit = BTreeSet::new();
         for id in pinned {
             validate_id(id)?;
             explicit.insert(id.clone());
         }
-        let report = self.analyze_recency()?;
         let entries: BTreeMap<&str, &RecencyEntry> = report
             .entries
             .iter()
@@ -270,7 +280,7 @@ impl WallpaperStore {
         let verified_entry_count = report.verified_entry_count;
         let verified_total_bytes = report.verified_total_bytes;
         let analyzable = report.analyzable;
-        let recency_reason = report.reason;
+        let recency_reason = report.reason.clone();
         let mut remaining = verified_total_bytes;
         let mut candidates = Vec::new();
         if analyzable {
@@ -1420,28 +1430,6 @@ mod tests {
     fn failed_stream_reports_an_error() {
         assert!(hash_copy(BrokenInput, io::sink()).is_err());
     }
-    fn set_blob_times(
-        store: &WallpaperStore,
-        id: &str,
-        accessed: std::time::SystemTime,
-        modified: std::time::SystemTime,
-    ) {
-        let metadata = cacache::metadata_sync(store.cache_dir(), id)
-            .expect("metadata")
-            .expect("index row");
-        let blob = blob_path(&store.cache_dir(), &metadata.integrity);
-        let file = OpenOptions::new()
-            .write(true)
-            .open(&blob)
-            .expect("open blob for times");
-        file.set_times(
-            fs::FileTimes::new()
-                .set_accessed(accessed)
-                .set_modified(modified),
-        )
-        .expect("set blob times");
-    }
-
     #[test]
     fn read_only_gc_preview_protects_pins_and_uses_the_shared_recency_ranking() {
         let (temp, store) = fixture();
@@ -1990,33 +1978,26 @@ mod tests {
     }
 
     #[test]
-    fn gc_apply_fails_closed_when_access_times_are_not_maintained() {
-        let (dir, store) = temp_store();
-        let first = write_file(dir.path(), "a.bin", &[5u8; 100]);
-        let second = write_file(dir.path(), "b.bin", &[6u8; 100]);
-        let first_id = store.import_file(&first).expect("import a").content_id;
-        let second_id = store.import_file(&second).expect("import b").content_id;
-
-        // Both blobs report the same access second while their write times
-        // differ: the filesystem is not maintaining atime.
-        let shared_access = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
-        let later_write = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_000);
-        set_blob_times(&store, &first_id, shared_access, shared_access);
-        set_blob_times(&store, &second_id, shared_access, later_write);
-
-        let report = store.analyze_recency().expect("analysis");
-        assert!(!report.analyzable, "frozen access times must be detected");
-        assert!(report.reason.is_some());
-
-        let preview = store.preview_gc(50, &[]).expect("preview");
+    fn gc_plan_refuses_to_rank_an_unanalysable_report() {
+        let (_dir, store) = temp_store();
+        let report = RecencyReport {
+            schema_version: 1,
+            analyzable: false,
+            reason: Some("test: access times are not maintained".to_string()),
+            verified_total_bytes: 0,
+            verified_entry_count: 0,
+            entries: Vec::new(),
+        };
+        let preview = store
+            .gc_plan_from_report(&report, 0, &[], false)
+            .expect("preview of an unanalysable report");
         assert!(!preview.analyzable);
         assert!(preview.suggested_candidates.is_empty());
-        assert_eq!(preview.remaining_over_budget_bytes, 150);
+        assert!(!preview.deletes_performed);
 
-        let err = store.apply_gc(50, &[]).expect_err("apply must refuse");
+        let err = store
+            .gc_plan_from_report(&report, 0, &[], true)
+            .expect_err("apply must refuse an unanalysable report");
         assert!(format!("{}", err).contains("refusing to apply GC"));
-        assert_eq!(store.list().expect("nothing deleted").len(), 2);
-        assert!(store.inspect(&first_id).is_ok());
-        assert!(store.inspect(&second_id).is_ok());
     }
 }

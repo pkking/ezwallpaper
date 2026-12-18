@@ -92,6 +92,13 @@ background collector or change defaults for stores without a policy.
 ## Evidence log
 
 - 2026-12-18: implemented `GcCandidate`, richer `StoreGcPreview`, `preview_gc`/`apply_gc` over the shared recency ranking, `store gc`, and docs. Local gates: fmt/clippy clean; `cargo test --workspace --all-targets` 122 + 6 + 100 pass; CLI smoke: dry-run left 3 entries, apply removed the LRU entry, policy pin survived.
+- 2026-12-18: CI at head 267a592 failed only `Platform tests (macos-latest)`: the new fail-closed test asserted
+  on hand-set atime values, and on macOS the verification read in `list` refreshed them so the test
+  could see different access seconds. Replaced it with `gc_plan_refuses_to_rank_an_unanalysable_report`,
+  which feeds a constructed `RecencyReport` to the new internal `gc_plan_from_report`; the atime
+  heuristic itself stays covered by `unmaintained_access_times_are_detected`. Also corrected ADR 0013's
+  risk text: `list`/`inspect` verify by reading blobs, so the earlier claim that only `export` reads
+  them was wrong, and verification reads may themselves refresh atime.
 - Gate review (after #335, #336, #342 for G-06): the offline store policy/eviction tests are the new evidence; real 4K composition and live provider conformance remain UNASSESSED. This slice completes the explicit-GC step of the already-accepted ADR 0013 and makes no claim about the G-06 end-to-end gate.
 - 2026-12-18: read `store.rs` — `preview_gc` sorts by size descending and has no atime/reason/policy-pin fields; `analyze_recency` is the shared LRU source; `remove_entry` deletes index row then blob.
 
