@@ -24,7 +24,7 @@ PLANNING -> IMPLEMENTING -> VERIFYING -> COMPLETED
 
 From any unfinished state: PAUSED, BLOCKED_DECISION, BLOCKED_EVIDENCE.
 
-Unfinished work stays in docs/exec-plans/active/. Move to completed/ only after the required CI result for the final implementation revision exists. The implementation PR may then complete its own plan in a final commit: move it to completed/, set Status: COMPLETED, and fill Completion with the verified code revision and its CI run. Put `Closes #N` in the PR body so the merge closes the Issue; the head that contains the completion commit must also pass the required checks. A completion-only PR remains valid when the implementation merged separately; close the Issue when that PR merges.
+Unfinished work stays in docs/exec-plans/active/. Move to completed/ only after the required CI result for the final implementation revision exists. The implementation PR may then complete its own plan in a final commit: move it to completed/, set Status: COMPLETED, and fill Completion with the verified code revision and its CI run. Put `Closes #N` in the PR body so the merge closes the Issue; the head that contains the completion commit must also pass the required checks. A completion-only PR remains valid when the implementation merged separately; close the Issue when that PR merges. Update the PR's `Plan:` line to the completed path before pushing the completion commit: CI's event payload captures the PR body at push time, so a later body edit is not visible to a rerun.
 
 ## Before code
 

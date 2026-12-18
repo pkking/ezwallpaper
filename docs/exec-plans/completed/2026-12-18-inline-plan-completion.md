@@ -87,6 +87,11 @@ is needed.
 - 2026-12-18: read AGENTS.md:29 and workflow.md:27,57-58; confirmed the
   validator accepts a completed plan in any PR (`validate_plan` completed
   branch) and needs no change.
+- 2026-12-18: the completion-head run failed `Agent plan integrity` after the
+  plan moved to completed/, because the `pull_request` event payload carries the
+  PR body as of the push and the `Plan:` line was edited only afterwards; a rerun
+  reuses the same payload. Documented the ordering in workflow.md and pushed
+  again. A later body edit without a push is invisible to CI.
 - 2026-12-18: edited AGENTS.md step 8, docs/agents/workflow.md, TEMPLATE.md,
   goal-gates.md and the PR template; 29 validator self-tests OK; all checks
   success at 7070c02 (run 50321211606).
