@@ -1,7 +1,8 @@
 ## Task traceability
 
 Issue: #N
-Plan: docs/exec-plans/active/<work-id>.md
+Plan: docs/exec-plans/<active|completed>/<work-id>.md
+<!-- When this PR also completes the plan (moved to completed/, Status: COMPLETED), add `Closes #N` here. -->
 
 ## Goal alignment
 
