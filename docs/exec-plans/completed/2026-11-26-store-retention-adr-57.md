@@ -1,10 +1,10 @@
 # Define owned-store retention policy
 
 Issue: #57
-Status: VERIFYING
+Status: COMPLETED
 Owner: agent
 Started: 2026-11-26
-Last checkpoint: 2026-12-13
+Last checkpoint: 2026-12-18
 
 ## Objective
 
@@ -47,16 +47,16 @@ AGENTS.md; docs/adr/0003-owned-content-store.md; docs/adr/README.md; docs/archit
 
 - [x] 1. Write the proposed ADR covering admission, protection, accounting, recovery and dry-run semantics.
 - [x] 2. Obtained explicit human approval of ADR 0013 on 2026-12-13; the approved options differ from the original proposal and are recorded in the ADR.
-- [ ] 3. Implement admission, atime analysis and accounting in a separate PR with its own plan (slice 1 of the ADR).
-- [ ] 4. Implement admission-time LRU eviction last, behind the approved opt-in policy, with crash and concurrency tests.
+- [x] 3. Implemented admission, atime analysis and accounting in PR #342 (merged as 5f97849) under Issue #341.
+- [x] 4. Implemented admission-time LRU eviction behind the opt-in policy, with lock, stale-lock and accounting tests, in PR #342.
 
 ## Verification matrix
 
 | Scope | Status |
 | --- | --- |
 | Source inspection | complete |
-| Documentation CI | pending |
-| Implementation tests | not applicable |
+| Documentation CI | success at 41e2362 and later heads |
+| Implementation tests | pass: cargo test 224 tests at PR #342 head |
 
 ## Decision gates
 
@@ -76,18 +76,22 @@ look unmaintained.
   against download-directory files and never opens the store. A blob's atime
   therefore tracks last export, not current display. Recorded as a risk in the
   ADR with the `relatime`/`noatime`/NTFS caveats and the fail-closed rule.
+- 2026-12-17: PR #342 merged as 5f97849; all ten checks success at head d1eafa3
+  (run 49856583303). Slices 3 and 4 of this plan are therefore complete.
+- 2026-12-18: archived by a MAINTENANCE PR; Issue #57 remains open for the
+  explicit GC, provenance and rotation-reference work.
 - 2026-12-05: `Agent plan integrity` at head 189a876 failed with "Plan missing section: Current facts"; this plan also lacked Implementation slices. Added both, and renumbered the ADR to 0013 after ADR 0012 was consumed by the merged executable-evidence decision. Documentation only; no code or default changed.
 
 ## Resume from here
 
-Run `gh pr checks 336` at the head carrying the revised ADR and this plan. If
-every check is success, the maintainer merges PR #336 and the plan is archived
-in a follow-up MAINTENANCE PR. Implementation starts only in a new PR, with
-slice 1 of the ADR (non-mutating policy, atime analysis and preview). Blocker:
-none; the decision gate is closed.
+Nothing remains for this plan: ADR 0013 is accepted and implemented by PR #342.
+The remaining Issue #57 scope (explicit gc apply, provenance, rotation reference
+integration) needs a new plan and Issue.
+
 
 ## Completion
 
-Final commit: pending
-CI run: pending
-Remaining unassessed items: all mutating GC behavior.
+Final commit: 5f97849 (implementation PR #342; ADR itself merged at 41e2362 via PR #336)
+CI run: https://github.com/pkking/ezwallpaper/actions/runs/49856583303 (all ten checks success at d1eafa3)
+E2E artifact: not applicable (documentation and Core unit tests)
+Remaining unassessed items: explicit gc --apply, provenance, rotation reference integration and background collection remain out of scope for this plan and open under Issue #57
