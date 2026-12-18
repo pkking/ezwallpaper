@@ -1,7 +1,7 @@
 # Complete the plan in its implementation PR
 
 Issue: #349
-Status: PLANNING
+Status: COMPLETED
 Owner: agent
 Started: 2026-12-18
 Last checkpoint: 2026-12-18
@@ -55,26 +55,26 @@ PR. Validation still requires the linked plan to be edited by its PR.
 
 ## Acceptance criteria
 
-- [ ] AGENTS.md step 8 allows completing the plan in the implementation PR.
-- [ ] workflow.md plan states and PR lifecycle describe the same flow.
-- [ ] TEMPLATE.md and PR template mention the completion commit and `Closes #N`.
-- [ ] goal-gates.md review-cadence wording no longer assumes archive PRs.
-- [ ] Validator and its self-tests unchanged and green.
-- [ ] Required CI passes at the final head.
+- [x] AGENTS.md step 8 allows completing the plan in the implementation PR.
+- [x] workflow.md plan states and PR lifecycle describe the same flow.
+- [x] TEMPLATE.md and PR template mention the completion commit and `Closes #N`.
+- [x] goal-gates.md review-cadence wording no longer assumes archive PRs.
+- [x] Validator and its self-tests unchanged and green.
+- [x] Required CI passes at the head of the change: success at 7070c02; the completion commit's head must still pass before merge.
 
 ## Implementation slices
 
-- [ ] 1. Rewrite the rules in AGENTS.md and workflow.md.
-- [ ] 2. Update TEMPLATE.md, goal-gates.md and the PR template.
-- [ ] 3. Run validator self-tests and the required CI at the head.
+- [x] 1. Rewrite the rules in AGENTS.md and workflow.md.
+- [x] 2. Update TEMPLATE.md, goal-gates.md and the PR template.
+- [x] 3. Run validator self-tests and the required CI at the head.
 
 ## Verification matrix
 
 | Scope | Command / gate | Expected evidence | Status |
 |---|---|---|---|
-| Contract tests | `python3 -m unittest discover -s tests -p 'test_agent_plan.py'` | 29 tests OK | pending |
-| Plan integrity | CI `Agent plan integrity` | success at PR head | pending |
-| Required checks | CI `Agent contract self-tests`, `Rust quality`, `Rust tests and CLI smoke` | success | pending |
+| Contract tests | `python3 -m unittest discover -s tests -p 'test_agent_plan.py'` | 29 tests OK | pass locally |
+| Plan integrity | CI `Agent plan integrity` | success at PR head | success at 7070c02 |
+| Required checks | CI `Agent contract self-tests`, `Rust quality`, `Rust tests and CLI smoke` | success | success at 7070c02 (run 50321211606) |
 
 ## Decision gates
 
@@ -87,19 +87,28 @@ is needed.
 - 2026-12-18: read AGENTS.md:29 and workflow.md:27,57-58; confirmed the
   validator accepts a completed plan in any PR (`validate_plan` completed
   branch) and needs no change.
+- 2026-12-18: edited AGENTS.md step 8, docs/agents/workflow.md, TEMPLATE.md,
+  goal-gates.md and the PR template; 29 validator self-tests OK; all checks
+  success at 7070c02 (run 50321211606).
 
 ## Deviations and discoveries
 
-None yet.
+- 2026-12-18: the macOS platform job was cancelled twice by the runner while
+  queued (each attempt about 15 minutes); reruns passed. Not caused by this
+  documentation-only change.
+- 2026-12-18: applied the new rule to this PR itself: the plan is completed in
+  the same PR that changes the rules. The rule in force for this PR came from
+  this PR, which is acceptable because the maintainer chose the flow.
 
 ## Resume from here
 
-Edit AGENTS.md step 8 and docs/agents/workflow.md (plan states and lifecycle)
-to allow inline completion. Blockers: maintainer review of the proposed flow.
+Merge this PR: the body carries `Closes #349`, so the merge closes Issue #349.
+The head carrying this completion commit must still pass the required checks
+before merging. Blocker: none.
 
 ## Completion
 
-Final commit: pending
-CI run: pending
+Final commit: 7070c0207bb21762e27eeaf67904cc1cca46e5e4 (verified code revision; the completion commit is docs-only)
+CI run: https://github.com/pkking/ezwallpaper/actions/runs/50321211606 (success at 7070c02)
 E2E artifact: not applicable
-Remaining unassessed items: pending
+Remaining unassessed items: reviewer discipline for adding `Closes #N`; the fallback completion-PR path remains for interrupted work
