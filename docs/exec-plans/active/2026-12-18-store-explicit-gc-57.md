@@ -73,7 +73,7 @@ Tests are offline and never touch a desktop.
 - [x] 2. Added `apply_gc` (lock, recompute, delete, fail closed).
 - [x] 3. Added the `store gc` CLI with explicit `--apply`, policy defaults and JSON output.
 - [x] 4. Updated README, the example doc, architecture text and the diagram.
-- [x] 5. Offline tests for each acceptance criterion (5 new GC tests; 100 core tests total).
+- [x] 5. Offline tests for each acceptance criterion (4 new GC tests; 100 core tests total).
 
 ## Verification matrix
 
