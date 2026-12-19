@@ -82,14 +82,16 @@ None.
 - 2026-12-18: run 49851852704 (`pull_request`, head 1887ff0) is success for all ten jobs. In E2E job 153613091126 the checkout step logged `* branch 7fd585dd44ed67644977dd9561bb6e8b3837f8f7 -> FETCH_HEAD`, `rev-parse HEAD` printed `7fd585dd44ed67644977dd9561bb6e8b3837f8f7` and the `grep -Fx` assertion passed. The job then logged `niri native cache MISS; compiled pinned source` and `niri 26.04 (7fd585dd44ed67644977dd9561bb6e8b3837f8f7)`, and the framebuffer step printed a verdict with `"status": "PASS"` and `"compositor": "niri PR #3800 experimental headless virtual outputs"`. The same verdict sets `released_niri_verified`, `physical_displays_verified`, `hotplug_verified`, `lockscreen_verified` and `gpu_4k_verified` to `false`.
 - 2026-12-18: master push run 49856506266 (head ed64a30) is success. Its E2E job 153629724576 fetched 7fd585dd by SHA, compiled it (cache MISS) and printed the same PASS verdict, then ran the trusted-master cache save steps. Artifact `experimental-niri-pr3800-native-noctalia-dual-evidence` exists for both runs (ids 17024604867 and 17028489636) and is not expired.
 - 2026-12-18: at b2a8c70 the checkout step is `.github/workflows/ci.yml:691-709` and the contract test is `test_niri_warm_cache_requires_independent_pinned_checkout` in `tests/test_ci_native_cache.py:388-414`; `python3 -m unittest discover -s tests -p 'test_ci_native_cache.py'` ran 45 tests OK. `git ls-remote` still shows the fork branch at 48d5da26, so the SHA pin remains necessary.
+- 2026-12-18: offline gates at 55027c14c5c64e53436327c7faeb93b7ab781c5a (docs-only; code tree identical to b2a8c70). `python3 -m unittest discover -s tests -p 'test_agent_plan.py' -v` ran 29 tests OK. `python3 scripts/validate_agent_plan.py`, run with a local `pull_request` event, base b2a8c70 and a GitHub token passed through the environment, printed `PLAN INTEGRITY OK: Issue #343 -> docs/exec-plans/completed/2026-12-16-niri-pin-sha.md (completed)`. `cargo fmt --all -- --check` exited 0. `cargo clippy --workspace --all-targets --all-features -- -D warnings -W clippy::unwrap_used` exited 0. `cargo test --workspace --all-targets --verbose` passed 122 + 0 + 6 + 100 tests with 0 failures. `cargo run -- --help`, `cargo run -- --version` (`ezwallpaper 0.3.0`) and `cargo run -- doctor` exited 0; `doctor` reported `verified_desktop_change: false`.
 
 ## Deviations and discoveries
 
-A full local `python3 -m unittest discover -s tests` reports 21 failures in
-desktop adapter contract tests. They fail identically on clean master 41e2362,
-so they are pre-existing and unrelated to this change.
+- 2026-12-16: a full local `python3 -m unittest discover -s tests` reported 21 failures in desktop adapter contract tests. They failed identically on clean master 41e2362, so they were pre-existing and unrelated to this change.
 
 - 2026-12-18: PR #344 merged before the inline plan-completion rule (#349, merged 2026-12-18 as 9e90494) existed, so this plan is completed in a follow-up completion PR, which `docs/agents/workflow.md` still allows for that case.
+
+- 2026-12-18: `~/.cargo` is read-only on this machine, so Cargo ran with `CARGO_HOME` pointing at a copy of the registry inside the ignored `target/` directory. No `Cargo.lock` is committed, so the local dependency versions come from the configured sparse mirror and may differ from CI.
+- 2026-12-18: with the CLI built, a full `python3 -m unittest discover -s tests` ran 369 tests with 2 failures, both in `tests/test_adapter_boundaries.py` (`test_controller_contains_no_concrete_desktop_protocol` and `test_protocol_and_registry_are_isolated`). That file is not selected by `.github/workflows/ci.yml`, and its source-text assertions are unrelated to this plan. They fail on the unchanged master code and were left alone.
 
 ## Resume from here
 
