@@ -33,6 +33,16 @@ Expected logs are uploaded as an artifact on failure as well as success. Uploads
 - Wallpaper side effects: isolate behind an injectable interface before adding automatic tests; use a fake adapter for CI. A real desktop integration test requires a controlled platform runner and must be reported as a distinct gate.
 - Cross-platform support: Windows/macOS/Linux/Wayland claims require named platform-specific evidence, not merely Linux compilation.
 
+## Offline local-pool derivation journey (G-06, Issue #53)
+
+After `cargo build --bin ezwallpaper`, the `Offline CLI acceptance` step runs:
+
+    python3 -m unittest discover -s tests -p 'test_g06_pool_derivation_cli.py' -v
+
+It drives the real CLI on synthetic 4K and portrait PNG pools. `rotate next --dry-run --json` must select only files that pass each output's decoded pixel floor and must report `empty_pool` when no file does. `derive` must then produce exact 3840×2160 and 1080×1920 assets by centred crop, uniform scaling or letterboxing. A PNG decoder written in the test from the scanline specification, independent of the image-rs decoder the CLI uses, reads the derived pixels back. The journey also checks that sources stay byte-identical, that an existing destination is never replaced and that no rotation state appears. PATH contains no executable, so it cannot invoke a desktop command, and it uses no network.
+
+This is **derived-file** evidence for the offline part of the G-06 acceptance step. It does not show a compositor or a physical display rendering the asset, does not cover EXIF, JPEG or WebP sources, and runs only on the Ubuntu job. Set `EZ_WALLPAPER_TEST_BINARY` to run it against another build.
+
 ## Real isolated Wayland compositor E2E
 
 The dedicated `Sway headless visual E2E` job installs `sway`, `swaybg` and `grim` on Ubuntu 24.04, starts a fresh compositor with a private XDG runtime directory, uses the actual built CLI to apply deterministic PNG images, and checks pixels in the actual compositor framebuffer. No real user's wallpaper or Wayland session is touched. Screenshot mismatch, missing display/adapter, failure to return to the captured original compositor baseline, and timeouts fail the job. Upload framebuffer PNG/PPM, Sway logs and the JSON verdict whether the job passed or failed.
