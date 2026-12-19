@@ -1,7 +1,7 @@
 # 2026-12-19-g06-offline-derived-pixels-53: G-06 offline pool, per-output selection and derived pixels
 
 Issue: #53
-Status: VERIFYING
+Status: COMPLETED
 Owner: agent
 Started: 2026-12-19
 Last checkpoint: 2026-12-19
@@ -73,13 +73,13 @@ Remaining unassessed: Rendering a derived 4K/portrait asset on a compositor or p
 - [x] Non-destructive: a second `derive` to an existing destination exits non-zero and leaves its bytes unchanged; every pool file keeps its original SHA-256.
 - [x] Isolation: the journey passes with a PATH containing no executable and never invokes `rotate next` without `--dry-run`.
 - [x] CI `Offline CLI acceptance` runs the test after `cargo build --bin ezwallpaper` and keeps its log under `artifacts/ci/`; `docs/agents/testing.md` states the test and its evidence boundary.
-- [ ] Final required CI passed at the PR head.
+- [x] Final required CI passed at the PR head: run 50463309857 at 61d4a74 concluded `success` (8 jobs success, 2 Noctalia jobs skipped because not selected). The completion commit after it changes only this plan and `docs/agents/goal-gates.md`; its own run is recorded in the PR body.
 
 ## Implementation slices
 
 - [x] 1. Add `tests/test_g06_pool_derivation_cli.py`: deterministic PNG fixture writer, independent scanline reconstruction reusing `scripts/png_integrity.py` for structure, a decoder self-test over all five scanline filters, and the offline journey (selection, per-axis floors, cover, scaled cover, contain, no-overwrite, untouched sources).
 - [x] 2. Run the test in the CI `Offline CLI acceptance` step and document it in `docs/agents/testing.md`.
-- [ ] 3. Record the local and PR-head CI results in this plan and in the G-06 row of `docs/agents/goal-gates.md` without changing the gate's state label.
+- [x] 3. Record the local and PR-head CI results in this plan and in the G-06 row of `docs/agents/goal-gates.md` without changing the gate's state label.
 
 ## Verification matrix
 
@@ -88,12 +88,12 @@ Remaining unassessed: Rendering a derived 4K/portrait asset on a compositor or p
 | Decoder self-test | `python3 -m unittest discover -s tests -p 'test_g06_pool_derivation_cli.py' -v` (after `cargo build --bin ezwallpaper`) | all filter types round-trip; journey assertions pass | PASS locally 2026-12-19: 7 tests OK |
 | Journey timing | same command | completes in bounded time with the debug binary | PASS locally: 11.8 s and 12.3 s on two runs (debug binary, 16 cores) |
 | Plan validator self-tests | `python3 -m unittest discover -s tests -p 'test_agent_plan.py' -v` | OK | PASS locally: 29 tests OK |
-| Plan integrity | `python3 scripts/validate_agent_plan.py` with a local `pull_request` event | `PLAN INTEGRITY OK` | pending |
+| Plan integrity | `python3 scripts/validate_agent_plan.py` with a local `pull_request` event | `PLAN INTEGRITY OK` | PASS locally (exit 0, online Issue check) and in the `Agent plan integrity` job of run 50463309857 |
 | CI selector tests | `python3 -m unittest discover -s tests -p 'test_ci_integration_scope.py' -v` | OK (ci.yml edit selects native wpaperd E2E) | PASS locally: 6 tests OK; `test_ci_native_cache.py` 45 OK; `test_ci_native_cache_report.py` 15 OK; `test_png_integrity.py` 7 OK |
 | Rust quality | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings -W clippy::unwrap_used` | exit 0 (no Rust change) | PASS locally: exit 0 and exit 0 |
 | Rust unit tests | `cargo test --workspace --all-targets --verbose` | all passed (no Rust change) | PASS locally: 228 passed, 0 failed (122 + 0 + 6 + 100) |
 | Offline CLI smoke | `cargo run -- --help`; `cargo run -- --version`; `cargo run -- doctor` | exit 0; no wallpaper change | PASS locally: exit 0 each; `ezwallpaper 0.3.0`; `doctor` printed `verified_desktop_change: false` |
-| PR head CI | all required jobs at the PR head | success or honestly reported | pending |
+| PR head CI | all required jobs at the PR head | success or honestly reported | PASS: run 50463309857 at 61d4a74, 8 success and 2 skipped (Noctalia jobs not selected); the journey ran in `Offline CLI acceptance` (7 tests in 13.1 s) |
 
 ## Decision gates
 
@@ -108,6 +108,9 @@ None. The slice adds a test, one CI invocation line and documentation; it change
 - 2026-12-19: mutation check (scratch script, not committed): a squeezed stripe layout, a left-aligned instead of centred crop, a wrong band colour, a stretched source without letterbox and a letterbox at the wrong offset are each rejected by the journey's own checkers, while the genuine centred crop and 0.75x downscale are accepted.
 - 2026-12-19: required offline commands on the same tree, each exit 0: `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings -W clippy::unwrap_used`; `cargo test --workspace --all-targets --verbose` (228 passed, 0 failed); `cargo run -- --help`; `cargo run -- --version` (`ezwallpaper 0.3.0`); `cargo run -- doctor` output includes `verified_desktop_change: false`. Local Cargo used the scratch `CARGO_HOME` described below.
 - 2026-12-19: `python3 -m unittest discover -s tests -p 'test_agent_plan.py' -v` -> 29 OK. `test_ci_integration_scope.py` 6 OK, `test_ci_native_cache.py` 45 OK, `test_ci_native_cache_report.py` 15 OK, `test_png_integrity.py` 7 OK.
+- 2026-12-19: `python3 scripts/validate_agent_plan.py` with a local `pull_request` event (base b2a8c70, the intended PR body and a GitHub token for the open-Issue check) -> exit 0, `PLAN INTEGRITY OK: Issue #53 -> docs/exec-plans/active/2026-12-19-g06-offline-derived-pixels-53.md (active)`. `requires_wpaperd_native` on the changed paths -> True.
+- 2026-12-19: `python3 -m unittest discover -s tests` (full discovery, binary present) -> 376 tests, 2 failures, both the pre-existing `test_adapter_boundaries.py` cases described below.
+- 2026-12-19: PR #353 opened from `g06-offline-derived-pixels-53`. Run [50463309857](https://github.com/pkking/ezwallpaper/actions/runs/50463309857) at `61d4a748abe8e622e7e4604b290bee9a4433cb7f`: `success`. Jobs success: Rust quality, Agent plan integrity, Classify affected integration tests, Rust tests and CLI smoke, Platform tests (windows-latest), Platform tests (macos-latest), Agent contract self-tests, Sway headless visual E2E (native wpaperd selected by the `ci.yml` edit). Skipped, not passed: Noctalia live-verification safety tests and Noctalia v5.2.1 + Sway dual-render E2E (not selected for these paths). The `Offline CLI acceptance` log shows the journey command and `Ran 7 tests in 13.116s` followed by `OK`.
 
 ## Deviations and discoveries
 
@@ -120,11 +123,11 @@ None. The slice adds a test, one CI invocation line and documentation; it change
 
 ## Resume from here
 
-Push the branch `g06-offline-derived-pixels-53` and open the PR against master with the `Goal alignment` block of this plan, then read the required checks at the PR head. Expected result: `Offline CLI acceptance` runs `test_g06_pool_derivation_cli.py` successfully. Blocker: none.
+A maintainer reviews and merges PR #353; after the merge, confirm that the master push run for the merge commit succeeds. Expected result: master contains the journey and the updated G-06 evidence row. Blocker: human review only.
 
 ## Completion
 
-Final commit: pending
-CI run: pending
-E2E artifact: pending or not applicable
-Remaining unassessed items: pending
+Final commit: 61d4a748abe8e622e7e4604b290bee9a4433cb7f (all code, test, workflow and testing-document changes); the completion commit after it changes only this plan and docs/agents/goal-gates.md
+CI run: https://github.com/pkking/ezwallpaper/actions/runs/50463309857 at 61d4a74 (success; 8 jobs success, 2 Noctalia jobs skipped because not selected); the completion commit's own run is recorded in the PR #353 body
+E2E artifact: not applicable for this slice; the Sway/wpaperd native artifact of the same run belongs to the G-01/G-02 virtual-compositor evidence, not to G-06 derived pixels
+Remaining unassessed items: a compositor or physical display rendering a derived 4K/portrait asset; live provider responses and quotas; EXIF, JPEG and WebP sources through this journey; the journey on Windows and macOS (it runs only in the Ubuntu CI job)
