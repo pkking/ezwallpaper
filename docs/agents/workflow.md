@@ -56,6 +56,7 @@ Request a decision only when user-visible CLI/API semantics, security, permanent
 5. Resolve review and failure feedback; update plan and rerun checks.
 6. Once the required checks pass, record the verified revision and CI run and complete the plan in the same PR (status COMPLETED, moved to completed/); the completion commit's head must also pass the required checks.
 7. The merge closes the linked Issue via `Closes #N`. A separate completion PR is allowed if the implementation merged without one; close the Issue when that PR merges. Human-owned repository Ruleset must be configured independently.
+8. The maintainer merges. The one exception is a pull request whose every changed path is in the docs+tests class of [auto-merge-policy.md](auto-merge-policy.md): the automation merge subagent may merge it without human confirmation after its own review and the audit comment that policy requires. No agent merges a pull request outside that class, including one that changes `AGENTS.md`, `docs/agents/**`, `scripts/` or a workflow beyond an additive `ci.yml` change.
 
 ## If interrupted
 
