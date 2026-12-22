@@ -35,6 +35,8 @@ Baseline: ADR 0001; ADR 0004 documents Noctalia v5 IPC selection (docs/adr/0004-
 
 The dedicated Ubuntu 24.04 `Sway headless visual E2E` CI job provides compositor-framebuffer color assertions for the real CLI → swaybg → virtual Sway output path, with an isolated one-output Wayland session and saved screenshots. This is stronger than fake-command contract tests, but remains limited to the tested headless compositor: hardware displays, GNOME/Plasma and niri compositor results still require their own independently grounded tests. It does not change the implemented Core/CLI architecture or the `LaunchedUnverified` production-side reporting.
 
+The same job renders assets that the real CLI derived from a local pool. `tests/e2e/sway/g06_derived_render.py` selects the floor-eligible file of each pool with `rotate next --dry-run --json`, derives it to 3840x2160 and 1080x1920 with `derive --fit cover`, applies each derived file with `ezwallpaper apply` on an isolated virtual Sway output of exactly that mode, and requires the grim framebuffer to show the derived centred-crop geometry rather than the source stretched onto the output. This is derived-file rendering on a virtual pixman output through the one-shot swaybg adapter. It is not niri/Noctalia, GPU or physical 4K/portrait monitor evidence.
+
 ## Operational and test boundaries
 
 - Download endpoints and file bytes are untrusted. No live requests, Pexels tokens or desktop mutation in required CI; fake providers and detection tests must remain deterministic.
