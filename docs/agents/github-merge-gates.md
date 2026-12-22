@@ -12,6 +12,12 @@ Required controls:
 
 Evidence: https://github.com/pkking/ezwallpaper/rules/25323916 . Implementation PR #4 was merged after a successful final-head CI run: https://github.com/pkking/ezwallpaper/actions/runs/39080222969 .
 
+## Automation auto-merge (docs+tests class, decided 2026-12-21)
+
+The ruleset above requires no approving review, so the `pkking` account can merge any pull request whose four required checks pass. In [#354](https://github.com/pkking/ezwallpaper/issues/354) the maintainer decided that the automation merge subagent may use that ability without human confirmation for one class only: pull requests whose every changed path is in the allowlist of [auto-merge-policy.md](auto-merge-policy.md), with an additive-only rule for `.github/workflows/ci.yml`. Every other pull request still waits for the maintainer.
+
+This changes neither the ruleset, its bypass actors nor its required checks, and it does not make such a merge a human review. The trust caveat below still applies: the policy bounds what an unattended merge can touch; it does not turn PR-controlled CI into an independent check.
+
 ## Settings for future hardening
 
 The existing ruleset has `strict_required_status_checks_policy: false`, meaning GitHub does not currently force the PR head to be up to date with master at merge time. `required_approving_review_count: 0`, meaning an approving review is not mandatory. Consider enabling strict checks and trusted review for governance-critical paths, especially `AGENTS.md`, `scripts/validate_agent_plan.py` and `.github/workflows/ci.yml`. Review the single-maintainer implications before enabling approvals.

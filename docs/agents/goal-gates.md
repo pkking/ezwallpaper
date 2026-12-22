@@ -57,3 +57,5 @@ Valid contribution types: `USER_JOURNEY`, `BLOCKER`, `SECURITY`, `MAINTENANCE`. 
 Use `Epic: independent` plus `Goal: INDEPENDENT` and `Approved goal issue: #N` for work whose user goal does not belong to Epic #60; human review must verify approval. The structural CI checks existence of the declaration, not its truth.
 
 **Separate responsibilities:** Epic and this catalog define `what`; Issue defines the measurable acceptance; plan defines `how/when/observations`; PR and CI preserve evidence; human review assesses semantic causality. This contract does not authorize bypassing the repository's GitHub Ruleset or existing native CI.
+
+One merge path has no human reviewer. For a pull request in the docs+tests class only, the maintainer allows the automation merge subagent to merge under [auto-merge-policy.md](auto-merge-policy.md). That path still cannot bypass the GitHub Ruleset or native CI, and an auto-merged test or document never changes a gate's evidence state.

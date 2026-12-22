@@ -25,7 +25,7 @@ This is the authoritative map for coding agents, not a substitute for inspecting
 4. Implement one coherent slice at a time; keep plan checkpoints and commands current.
 5. Run targeted deterministic tests, then all applicable CI-equivalent checks; record observed results instead of assuming success.
 6. Open a PR with exactly one Issue: #N and one Plan: docs/exec-plans/active/<work-id>.md metadata line. PRs must not bypass this linkage, including governance PRs.
-7. Review code, CI runs, resulting artifacts and user-facing semantics. Do not merge a failing, pending or unverified revision.
+7. Review code, CI runs, resulting artifacts and user-facing semantics. Do not merge a failing, pending or unverified revision. The maintainer merges, with one exception: the automation merge subagent may merge an eligible docs+tests pull request without confirmation under [the auto-merge policy](docs/agents/auto-merge-policy.md).
 8. Complete the plan once its acceptance criteria and final revision evidence are complete: move it to completed/ with Status: COMPLETED and record the verified code revision and its CI run in Completion. The implementation PR may do this itself in a final commit after its required checks pass; include `Closes #N` in the PR body so the merge closes the Issue, and ensure the head that carries the completion commit also passes the required checks. A separate completion PR remains valid when the implementation merged without it.
 
 For work interrupted at any step, keep the plan in active/ and record the exact tested commit, what failed, and the next action. Conversation memory is not an authoritative record. Documentation typo-only edits may omit a detailed plan locally but PRs still require Issue/Plan for consistent CI enforcement.
@@ -84,6 +84,7 @@ Routine fixes, tests and small refactors inside accepted boundaries do not requi
 - docs/architecture.svg — canonical README architecture diagram; update in the same PR as architecture-changing ADRs.
 - docs/architecture.md — verified architecture and risks.
 - docs/agents/ — detailed execution, verification and GitHub governance.
+- docs/agents/auto-merge-policy.md — the only merge path without a human: allowlist, additive `ci.yml` rule, eligibility, procedure and limits for the automation merge subagent.
 - docs/exec-plans/ — active/completed work state.
 - docs/adr/ — durable architecture decisions.
 - scripts/validate_agent_plan.py, tests/test_agent_plan.py — local and PR governance checks.
@@ -95,4 +96,4 @@ Routine fixes, tests and small refactors inside accepted boundaries do not requi
 - Additional Windows and macOS native headless CI jobs pass at the final PR head; these checks do not validate real GUI wallpaper changes.
 - Any Windows desktop action is claimed validated only if independent Windows evidence exists.
 - Plan, README and ADRs are reconciled; known gaps stay explicit.
-- Protected master merges only through the reviewed PR process configured by administrator (see docs/agents/github-merge-gates.md).
+- Protected master merges only through the reviewed PR process configured by administrator (see docs/agents/github-merge-gates.md), or through the automation merge subagent for a pull request that satisfies docs/agents/auto-merge-policy.md.
