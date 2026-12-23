@@ -1,10 +1,10 @@
 # 2026-12-22-g06-derived-sway-render-53: G-06 derived 4K/portrait assets rendered on an isolated compositor
 
 Issue: #53
-Status: IMPLEMENTING
+Status: COMPLETED
 Owner: agent
 Started: 2026-12-22
-Last checkpoint: 2026-12-22
+Last checkpoint: 2026-12-23
 
 ## Objective
 
@@ -71,17 +71,17 @@ Remaining unassessed: niri or Noctalia rendering a derived asset, physical 4K/po
 ## Acceptance criteria
 
 - [x] Journey: for profile outputs with floors 3840x2160 (landscape) and 1080x1920 (portrait), `rotate next --dry-run --json` selects the floor-eligible file of each pool, never the undersized or corrupt decoy, and reports its SHA-256 content ID; `derive --fit cover --format png` reports the output size and the source content ID.
-- [ ] Render: `ezwallpaper apply` of each derived file on an isolated headless Sway output of exactly 3840x2160 or 1080x1920 is followed by a grim framebuffer of that size in which at least 99% of interior samples are within 4 levels of the centred-crop model and each band edge is within 1 px (unscaled crop) or 4 px (0.75x downscale) of its derived position.
+- [x] Render: `ezwallpaper apply` of each derived file on an isolated headless Sway output of exactly 3840x2160 or 1080x1920 is followed by a grim framebuffer of that size in which at least 99% of interior samples are within 4 levels of the centred-crop model and each band edge is within 1 px (unscaled crop) or 4 px (0.75x downscale) of its derived position. Observed in CI at b03c237: interior coverage 1.0 on 1200 and 1120 samples; band edges 512/1408/3072 and 528/1296.
 - [x] Discrimination: the checker rejects, offline, a frame that shows the source stretched to the output, a left- or top-aligned crop, a wrong band colour, a wrong framebuffer size and a frame with only a few matching pixels.
-- [ ] Restoration: after the wallpaper process stops, each output shows the captured compositor baseline again.
-- [ ] CI: the helper test and the journey both run in `Sway headless visual E2E`, with the journey's verdict and screenshots under `artifacts/sway-g06-e2e/` uploaded by the existing artifact step.
-- [ ] Final required CI passed at the PR head, with the journey's job result recorded below.
+- [x] Restoration: after the wallpaper process stops, each output shows the captured compositor baseline again. Observed in CI at b03c237: the journey passed its baseline-return assertion for both outputs.
+- [x] CI: the helper test and the journey both run in `Sway headless visual E2E`, with the journey's verdict and screenshots under `artifacts/sway-g06-e2e/` uploaded by the existing artifact step. Observed in run 51104128299: `Ran 9 tests ... OK`, journey verdict `PASS`, artifact 17566308783.
+- [x] Final required CI passed at the PR head, with the journey's job result recorded below. At b03c237 all four required checks and the Sway job succeeded in run 51104128299; that run's overall conclusion is `failure` only because the non-required macOS platform job was cancelled in the queue before running any step, which is recorded below as UNASSESSED. The completion head must produce a run with conclusion `success` before any merge.
 
 ## Implementation slices
 
 - [x] 1. Add `tests/e2e/sway/g06_derived_render.py`: fixtures with off-centre bands, offline selection and derivation through the real CLI, one isolated Sway per output mode, real `apply`, grim readback and the centred-crop framebuffer check with a verdict JSON.
 - [x] 2. Add `tests/test_sway_g06_helpers.py` for the pure checker and topology functions, including the rejection cases.
-- [ ] 3. Register both in `.github/workflows/ci.yml` by adding steps and one artifact path only; add the evidence note to `docs/architecture.md`; run the offline commands; record CI evidence.
+- [x] 3. Register both in `.github/workflows/ci.yml` by adding steps and one artifact path only; add the evidence note to `docs/architecture.md`; run the offline commands; record CI evidence.
 
 ## Verification matrix
 
@@ -95,7 +95,8 @@ Remaining unassessed: niri or Noctalia rendering a derived asset, physical 4K/po
 | Rust quality | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings -W clippy::unwrap_used` | exit 0 (no Rust change) | PASS locally 2026-12-22: exit 0 and exit 0 |
 | Rust unit tests | `cargo test --workspace --all-targets --verbose` | all passed (no Rust change) | PASS locally 2026-12-22: exit 0, 228 passed, 0 failed (122 + 0 + 6 + 100) |
 | Offline CLI smoke | `cargo run -- --help`; `cargo run -- --version`; `cargo run -- doctor` | exit 0; no wallpaper change | PASS locally 2026-12-22: exit 0 each; `ezwallpaper 0.3.0`; `doctor` printed `verified_desktop_change: false` |
-| Compositor half of the journey | `Sway headless visual E2E` job at the PR head | job success; `g06-derived-render-result.json` status PASS for both outputs | pending |
+| Compositor half of the journey | `Sway headless visual E2E` job at the PR head | job success; `g06-derived-render-result.json` status PASS for both outputs | PASS in CI 2026-12-22: run 51104128299 at b03c237, job success in 3m55s, verdict `PASS` for DP-1 (3840x2160) and HDMI-A-1 (1080x1920) |
+| macOS platform job | `Platform tests (macos-latest)` at b03c237 | job success | UNASSESSED at b03c237: cancelled by the runner after 15 minutes in the queue with zero steps |
 
 ## Decision gates
 
@@ -113,6 +114,11 @@ None. The slice adds a test harness, two CI steps, one artifact path and one doc
 - 2026-12-22: `git diff --numstat -- .github/workflows/ci.yml` -> 8 added, 0 deleted; none of the added lines contains a workflow control keyword.
 - 2026-12-22: `cargo fmt --all -- --check` exit 0; `cargo clippy --workspace --all-targets --all-features -- -D warnings -W clippy::unwrap_used` exit 0; `cargo test --workspace --all-targets --verbose` exit 0 with 228 passed and 0 failed; `cargo run -- --help`, `cargo run -- --version` (`ezwallpaper 0.3.0`) and `cargo run -- doctor` (`verified_desktop_change: false`) exit 0 each.
 - 2026-12-22: `python3 scripts/validate_agent_plan.py` with a local `pull_request` event (base 1d10ad8, the intended PR body and a GitHub token for the open-Issue check) -> first attempt failed only in the network call to the GitHub API (SSL/connection reset); `gh api repos/pkking/ezwallpaper/issues/53` on retry reports the Issue as open, and the validator's second run exited 0 with `PLAN INTEGRITY OK: Issue #53 -> docs/exec-plans/active/2026-12-22-g06-derived-sway-render-53.md (active)`. The token was passed in the environment and not printed.
+- 2026-12-22: pushed branch `g06-derived-sway-render-53` (`b03c23760101630ed8ec54206b97f62f63216719`, the only commit) and opened [PR #356](https://github.com/pkking/ezwallpaper/pull/356) against master.
+- 2026-12-22: CI run [51104128299](https://github.com/pkking/ezwallpaper/actions/runs/51104128299) at b03c237. Succeeded: `Agent plan integrity`, `Agent contract self-tests`, `Rust quality`, `Rust tests and CLI smoke`, `Platform tests (windows-latest)`, `Classify affected integration tests` and `Sway headless visual E2E` (3m55s). Skipped, not passed: the two Noctalia jobs, which the classifier did not select for these paths. Cancelled: `Platform tests (macos-latest)`, after 15 minutes in the queue (16:04:07Z to 16:19:07Z) with zero steps and no runner. The run's conclusion is therefore `failure`.
+- 2026-12-22: `Sway headless visual E2E` job log (job 157807030599, `sway version 1.9`, Ubuntu 24.04, pixman renderer). Step `Verify derived-asset framebuffer checker without a compositor`: `Ran 9 tests in 0.462s`, `OK`. Step `Render derived 4K and portrait assets on isolated Sway outputs`: verdict `status: PASS`, `rendered: true`. DP-1, mode 3840x2160: selected `landscape-4096x2160.png` over the 1920x1080 and corrupt decoys; framebuffer interior coverage 1.0 on 1200 samples; band edges measured at 512, 1408 and 3072 (centred crop 512/1408/3072; a stretched source would give 600/1440/3000). HDMI-A-1, mode 1080x1920: selected `portrait-1440x3200.png` over the 540x960 and corrupt decoys; interior coverage 1.0 on 1120 samples; band edges at 528 and 1296 (centred crop 528/1296; a stretched source would give 614/1229). Both outputs returned to the captured compositor baseline after the wallpaper process stopped.
+- 2026-12-22: downloaded artifact `sway-headless-visual-e2e` ([17566308783](https://github.com/pkking/ezwallpaper/actions/runs/51104128299/artifacts/17566308783)). It contains `sway-g06-e2e/g06-derived-render-result.json` with the same verdict, `DP-1-3840x2160-applied.png`, `DP-1-3840x2160-baseline-after.png`, `HDMI-A-1-1080x1920-applied.png`, `HDMI-A-1-1080x1920-baseline-after.png`, the two Sway logs and `test.log`. The two `applied` screenshots were opened: the 3840x2160 frame shows four vertical bands whose first ends well before one sixth of the width, and the 1080x1920 frame shows three horizontal bands, the purple one ending at 528 of 1920 rows.
+- 2026-12-23: `GIT_SSH_COMMAND='ssh -F /dev/null -o BatchMode=yes' git fetch origin` exit 0; origin/master = `4f4f0ca31e07ba89d535df1a4dda8ad801642592` after the maintainer merged PR #355, so `docs/agents/auto-merge-policy.md` is now on master. It was read in full: it states the same allowlist, additive `ci.yml` rule, eligibility conditions, procedure and limits as the scheduled prompt's merge section, so no stricter divergence changes this run. `gh run list --branch master --workflow CI`: run [51104067749](https://github.com/pkking/ezwallpaper/actions/runs/51104067749) at 4f4f0ca `success`. `gh issue view 53`: still open. `gh pr view 356`: open, not a draft, `MERGEABLE`, no reviews or comments, head still b03c237.
 
 ## Deviations and discoveries
 
@@ -120,14 +126,16 @@ None. The slice adds a test harness, two CI steps, one artifact path and one doc
 - Design correction during implementation: the first landscape fixture put a band edge at the exact centre of the 4096-wide source. A centred crop and a stretched source both keep the centre in place, so that edge could not distinguish them; the journey's own fixture guard (`assert_fixtures_discriminate`) refused it. The edges now sit at 640/1536/3200, which a crop moves to 512/1408/3072 and a stretch to 600/1440/3000.
 - sway, swaybg and grim are not installed here, so the compositor half was exercised only for Python control flow with stand-in executables under `target/ezw-scratch/` (never committed). That run reached `PASS` for both outputs and a stand-in reporting a wrong mode failed closed, but it is not rendering evidence and is not recorded as such. The rendering evidence is the CI job below.
 - `docs/agents/testing.md` and the G-06 evidence row of `docs/agents/goal-gates.md` are intentionally unchanged: `docs/agents/**` is outside the automation merge path, and an automation-merged test must not promote a gate's evidence state. The evidence note for this slice is in `docs/architecture.md`, this plan and the PR; the maintainer decides any catalog update.
+- The macOS platform job never started for run 51104128299: GitHub cancelled it in the queue after 15 minutes with zero steps. That is not a test result, so it is recorded as UNASSESSED at b03c237. The repository saw the same queue cancellation for PR #355, whose later run passed the job.
+- This branch is based on 1d10ad8 and master has since advanced by the documentation-only commit 4f4f0ca (no file of this slice is touched there). The branch is not rebased or force-pushed; the pull request stays mergeable and its CI runs against the merged result.
 
 ## Resume from here
 
-Run `gh pr checks` for the PR from branch `g06-derived-sway-render-53` and open the `Sway headless visual E2E` job log at its exact head. Expected result: the job passes and `artifacts/sway-g06-e2e/g06-derived-render-result.json` reports `status: PASS` with a render result for DP-1 (3840x2160) and HDMI-A-1 (1080x1920). Blocker: the compositor half runs only in CI because sway is not installed on this machine.
+Wait for the CI run of PR #356's completion head to reach conclusion `success` (`gh run list --branch g06-derived-sway-render-53`; if the macOS job is again cancelled in the queue, rerun only that job once with `gh run rerun <run id> --failed`), then merge that exact head only through the docs+tests auto-merge procedure or by the maintainer, and confirm that the master push run for the merge commit succeeds. Expected result: PR #356 is `MERGED` and master CI is green. Blocker: a run with conclusion `success` at the completion head.
 
 ## Completion
 
-Final commit: pending
-CI run: pending
-E2E artifact: pending
-Remaining unassessed items: pending
+Final commit: `b03c23760101630ed8ec54206b97f62f63216719` (all test, workflow and documentation changes); the completion commit after it changes only this plan
+CI run: https://github.com/pkking/ezwallpaper/actions/runs/51104128299 at b03c237 - the four required checks, the Windows platform job and `Sway headless visual E2E` succeeded; the run's overall conclusion is `failure` only because the non-required `Platform tests (macos-latest)` job was cancelled by the runner in the queue with zero steps; the two Noctalia jobs were skipped as not selected. The completion commit's own run is recorded in the PR #356 body.
+E2E artifact: https://github.com/pkking/ezwallpaper/actions/runs/51104128299/artifacts/17566308783 (`sway-g06-e2e/g06-derived-render-result.json` with status `PASS`, four screenshots and the Sway logs)
+Remaining unassessed items: niri or Noctalia rendering of a derived asset; physical 4K and portrait monitors; GPU rendering; live providers; EXIF-rotated, JPEG and WebP sources through this journey; derivative cache keys; the macOS platform job at b03c237 (cancelled in the queue); any rendering on Windows or macOS
