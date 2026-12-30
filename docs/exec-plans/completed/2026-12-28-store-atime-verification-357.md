@@ -1,10 +1,10 @@
 # 2026-12-28-store-atime-verification-357: Store verification reads must not refresh atime
 
 Issue: #357
-Status: READY_FOR_REVIEW
+Status: COMPLETED
 Owner: agent
 Started: 2026-12-28
-Last checkpoint: 2026-12-28
+Last checkpoint: 2026-12-30
 
 ## Objective
 
@@ -71,7 +71,7 @@ Remaining unassessed: macOS/other Unix filesystems without O_NOATIME still rely 
 - [x] Repeated `analyze_recency`, `preview_gc` and admission eviction agree on the same victim with explicit timestamps on Linux.
 - [x] Linux `noatime` mount options and Windows cause `analyzable=false` and eviction refusal.
 - [x] Regression tests for explicit timestamps, mount-option parsing and platform fail-closed; existing store tests pass repeatedly on tmpfs and ext4/relatime.
-- [ ] `cargo fmt --all -- --check`, strict Clippy and `cargo test --workspace --all-targets` pass at the final revision.
+- [x] `cargo fmt --all -- --check`, strict Clippy and `cargo test --workspace --all-targets` pass at the final revision.
 
 ## Implementation slices
 
@@ -107,6 +107,12 @@ timestamps would require a new ADR and is explicitly out of scope.
   passed (122 + 6 + 102); `cargo fmt --all -- --check` and strict Clippy passed;
   `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu` passed
   with 0 errors (one pre-existing dead-code warning).
+- 2026-12-30: Final-head CI run 52754855517 passed at 17a78c2: Agent contract
+  self-tests, Agent plan integrity, Classify affected integration tests, M2/M3
+  source package validation, Rust quality, Rust tests and CLI smoke, Sway
+  headless visual E2E, Platform tests (windows-latest, macos-latest; macOS was
+  cancelled once in the GitHub runner queue and passed on rerun). Plan archived
+  in the implementation PR after required checks passed.
 
 ## Deviations and discoveries
 
@@ -117,14 +123,13 @@ timestamps would require a new ADR and is explicitly out of scope.
 
 ## Resume from here
 
-Push the branch and open the PR; after required CI passes on the PR head,
-move this plan to `docs/exec-plans/completed/`, set `Status: COMPLETED`, fill
-`Final commit`/`CI run`, and update the PR `Plan:` line before the completion
-commit.
+No further implementation action: PR #358 final-head CI passed at 17a78c2 and
+the plan is archived. The completion commit only moves this plan to
+`docs/exec-plans/completed/` and updates its Completion evidence.
 
 ## Completion
 
-Final commit: pending
-CI run: pending
-E2E artifact: not applicable (offline store correctness)
-Remaining unassessed items: pending
+Final commit: 17a78c20f075bbe0eb4241c401603ce874377159
+CI run: https://github.com/pkking/ezwallpaper/actions/runs/52754855517
+E2E artifact: not applicable (offline store correctness; Sway headless visual E2E job passed)
+Remaining unassessed items: macOS and other Unix filesystems without O_NOATIME still rely on the documented ADR 0013 atime approximation; Windows runtime behaviour is compile-checked and covered by a platform-gated unit test, not executed on Linux
