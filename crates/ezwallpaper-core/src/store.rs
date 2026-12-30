@@ -4,7 +4,7 @@
 use anyhow::{bail, Context, Result};
 use cacache::{SyncReader, SyncWriter};
 use sha2::{Digest, Sha256};
-use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -198,23 +198,65 @@ impl WallpaperStore {
     /// content blob is invalid. The index preflight is required because
     /// cacache::list_sync silently omits malformed index rows.
     pub fn list(&self) -> Result<Vec<StoredWallpaper>> {
+        Ok(self
+            .verified_blobs()?
+            .into_iter()
+            .map(|blob| blob.entry)
+            .collect())
+    }
+
+    /// Enumerate and verify every indexed entry in deterministic key order.
+    ///
+    /// Ordering keys before verification keeps verification reads in a stable
+    /// order even on filesystems where reads still refresh access time.
+    fn verified_blobs(&self) -> Result<Vec<VerifiedBlob>> {
         let cache = self.cache_dir();
         if !validate_cache_index(&cache)? {
             // A freshly initialized store has no index directory yet.
             return Ok(Vec::new());
         }
-        let mut unique = BTreeMap::new();
+        let mut keys = BTreeSet::new();
         for metadata in cacache::list_sync(&cache) {
             let metadata = metadata.context("cannot enumerate Core store index")?;
             validate_id(&metadata.key)?;
-            if let Entry::Vacant(slot) = unique.entry(metadata.key.clone()) {
-                let entry = self
-                    .inspect(&metadata.key)
-                    .with_context(|| format!("invalid Core store entry {}", metadata.key))?;
-                slot.insert(entry);
-            }
+            keys.insert(metadata.key);
         }
-        Ok(unique.into_values().collect())
+        let mut verified = Vec::with_capacity(keys.len());
+        for key in keys {
+            verified.push(
+                self.verify_blob(&cache, &key)
+                    .with_context(|| format!("invalid Core store entry {}", key))?,
+            );
+        }
+        Ok(verified)
+    }
+
+    fn verify_blob(&self, cache: &Path, id: &str) -> Result<VerifiedBlob> {
+        validate_id(id)?;
+        let metadata = cacache::metadata_sync(cache, id)
+            .with_context(|| format!("cannot read Core store index for {}", id))?
+            .with_context(|| format!("Core store entry not found or unreadable: {}", id))?;
+        if metadata.integrity.hashes.is_empty() {
+            bail!("CAS entry has no integrity hash for {}", id);
+        }
+        let (algorithm, hex) = metadata.integrity.to_hex();
+        if algorithm != cacache::Algorithm::Sha256 || format!("sha256:{}", hex) != id {
+            bail!("CAS entry bytes do not match requested SHA-256 content ID");
+        }
+        let blob = blob_path(cache, &metadata.integrity);
+        let mut file = open_blob_for_verification(&blob)
+            .with_context(|| format!("Core store entry not found or unreadable: {}", id))?;
+        let (actual, size_bytes) = hash_copy(&mut file, io::sink())?;
+        if actual != id {
+            bail!("CAS entry bytes do not match requested SHA-256 content ID");
+        }
+        Ok(VerifiedBlob {
+            entry: StoredWallpaper {
+                content_id: actual,
+                size_bytes,
+            },
+            blob,
+        })
     }
 
     /// Produce a deterministic read-only GC plan over a fully validated
@@ -354,20 +396,7 @@ impl WallpaperStore {
 
     /// Verify the entire blob, not just presence of a metadata index entry.
     pub fn inspect(&self, id: &str) -> Result<StoredWallpaper> {
-        validate_id(id)?;
-        let mut reader = SyncReader::open(self.cache_dir(), id)
-            .with_context(|| format!("Core store entry not found or unreadable: {}", id))?;
-        let (actual, size_bytes) = hash_copy(&mut reader, io::sink())?;
-        reader
-            .check()
-            .context("CAS entry failed internal integrity check")?;
-        if actual != id {
-            bail!("CAS entry bytes do not match requested SHA-256 content ID");
-        }
-        Ok(StoredWallpaper {
-            content_id: actual,
-            size_bytes,
-        })
+        Ok(self.verify_blob(&self.cache_dir(), id)?.entry)
     }
 
     /// Export a complete verified blob without overwriting any existing file.
@@ -464,6 +493,12 @@ struct StoreLock {
     _file: File,
 }
 
+/// One verified CAS entry and the blob path used to sample its timestamps.
+struct VerifiedBlob {
+    entry: StoredWallpaper,
+    blob: PathBuf,
+}
+
 /// Raw sample used to decide whether the filesystem maintains access times.
 struct RecencySample {
     content_id: String,
@@ -546,55 +581,54 @@ impl WallpaperStore {
             .as_ref()
             .map(|policy| policy.pinned.iter().cloned().collect())
             .unwrap_or_default();
-        let entries = self.list()?;
-        let verified_entry_count = entries.len();
+        let verified = self.verified_blobs()?;
+        self.recency_report(&pinned, verified)
+    }
+
+    fn recency_report(
+        &self,
+        pinned: &BTreeSet<String>,
+        verified: Vec<VerifiedBlob>,
+    ) -> Result<RecencyReport> {
+        let verified_entry_count = verified.len();
         let mut total = 0u64;
-        for entry in &entries {
+        for blob in &verified {
             total = total
-                .checked_add(entry.size_bytes)
+                .checked_add(blob.entry.size_bytes)
                 .context("verified store inventory exceeds u64 accounting range")?;
         }
         let cache = self.cache_dir();
+        let mut reason = platform_atime_reason(&cache);
         let mut samples = Vec::new();
-        let mut reason: Option<String> = None;
-        for entry in entries {
-            let metadata = match cacache::metadata_sync(&cache, &entry.content_id)
-                .context("cannot read Core store index during recency analysis")?
-            {
-                Some(metadata) => metadata,
-                None => {
-                    reason = Some(format!(
-                        "index row for {} vanished during analysis",
-                        entry.content_id
-                    ));
-                    break;
-                }
-            };
-            let blob = blob_path(&cache, &metadata.integrity);
-            let meta = match fs::metadata(&blob) {
+        for blob in verified {
+            let meta = match fs::metadata(&blob.blob) {
                 Ok(meta) => meta,
                 Err(err) => {
-                    reason = Some(format!(
-                        "cannot stat content blob for {}: {}",
-                        entry.content_id, err
-                    ));
+                    if reason.is_none() {
+                        reason = Some(format!(
+                            "cannot stat content blob for {}: {}",
+                            blob.entry.content_id, err
+                        ));
+                    }
                     break;
                 }
             };
             let accessed = match meta.accessed() {
                 Ok(time) => time,
                 Err(err) => {
-                    reason = Some(format!(
-                        "access time unavailable for {}: {}",
-                        entry.content_id, err
-                    ));
+                    if reason.is_none() {
+                        reason = Some(format!(
+                            "access time unavailable for {}: {}",
+                            blob.entry.content_id, err
+                        ));
+                    }
                     break;
                 }
             };
             let modified = meta.modified().unwrap_or(accessed);
             samples.push(RecencySample {
-                content_id: entry.content_id,
-                size_bytes: entry.size_bytes,
+                content_id: blob.entry.content_id,
+                size_bytes: blob.entry.size_bytes,
                 accessed_nanos: nanos(accessed),
                 modified_nanos: nanos(modified),
             });
@@ -658,11 +692,13 @@ impl WallpaperStore {
                 });
             }
         };
-        let existing = self.list()?;
+        // One verified inventory pass serves accounting, duplicate detection
+        // and, when needed, the LRU recency report.
+        let existing = self.verified_blobs()?;
         let mut total = 0u64;
-        for entry in &existing {
+        for blob in &existing {
             total = total
-                .checked_add(entry.size_bytes)
+                .checked_add(blob.entry.size_bytes)
                 .context("verified store inventory exceeds u64 accounting range")?;
         }
         let incoming = {
@@ -686,9 +722,9 @@ impl WallpaperStore {
         // A duplicate adds no logical payload, so it never triggers eviction.
         let duplicate = existing
             .iter()
-            .any(|entry| entry.content_id == incoming.content_id);
+            .any(|blob| blob.entry.content_id == incoming.content_id);
         if duplicate || fits(total)? {
-            let imported = self.import_file(path)?;
+            let imported = self.import_file_matching(path, &incoming)?;
             return Ok(AdmissionOutcome {
                 schema_version: 1,
                 imported,
@@ -697,7 +733,8 @@ impl WallpaperStore {
                 verified_total_bytes: total,
             });
         }
-        let report = self.analyze_recency()?;
+        let pinned: BTreeSet<String> = policy.pinned.iter().cloned().collect();
+        let report = self.recency_report(&pinned, existing)?;
         if !report.analyzable {
             bail!(
                 "refusing to evict from the store: {}",
@@ -706,13 +743,12 @@ impl WallpaperStore {
                     .unwrap_or_else(|| "access times are not usable".to_string())
             );
         }
-        // `analyze_recency` already returns least-recently-used first, so the
+        // `recency_report` already returns least-recently-used first, so the
         // order here is the same ranking the preview shows.
-        let pinned: BTreeSet<&str> = policy.pinned.iter().map(String::as_str).collect();
         let victims: Vec<RecencyEntry> = report
             .entries
             .into_iter()
-            .filter(|entry| !pinned.contains(entry.content_id.as_str()))
+            .filter(|entry| !pinned.contains(&entry.content_id))
             .collect();
         let mut evicted = Vec::new();
         let mut evicted_bytes = 0u64;
@@ -740,7 +776,7 @@ impl WallpaperStore {
                 total
             );
         }
-        let imported = self.import_file(path)?;
+        let imported = self.import_file_matching(path, &incoming)?;
         Ok(AdmissionOutcome {
             schema_version: 1,
             imported,
@@ -749,6 +785,33 @@ impl WallpaperStore {
             verified_total_bytes: total
                 .checked_add(incoming.size_bytes)
                 .context("store admission exceeds u64 accounting range")?,
+        })
+    }
+
+    /// Commit bytes already hashed by admission control. The second pass
+    /// verifies the file did not change before the CAS entry is committed.
+    fn import_file_matching(
+        &self,
+        path: &Path,
+        expected: &StoredWallpaper,
+    ) -> Result<StoredWallpaper> {
+        let mut input = File::open(path)
+            .with_context(|| format!("cannot open wallpaper {}", path.display()))?;
+        if !input.metadata()?.is_file() {
+            bail!("wallpaper import input is not a regular file");
+        }
+        let mut writer = SyncWriter::create(self.cache_dir(), &expected.content_id)
+            .context("cannot start Core store import")?;
+        let (copied_key, bytes) = hash_copy(&mut input, &mut writer)?;
+        if copied_key != expected.content_id {
+            bail!("wallpaper changed during import; no cache entry was committed");
+        }
+        writer
+            .commit()
+            .context("cannot commit complete wallpaper into CAS")?;
+        Ok(StoredWallpaper {
+            content_id: copied_key,
+            size_bytes: bytes,
         })
     }
 
@@ -816,6 +879,116 @@ fn millis(value: u128) -> u64 {
 
 fn seconds(value: u128) -> u128 {
     value / 1_000_000_000
+}
+
+/// Open a blob for verification without changing its access time where the
+/// platform supports it. Recency analysis ranks by that timestamp, so the
+/// verification read must not rewrite it.
+fn open_blob_for_verification(blob: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOATIME);
+    }
+    match options.open(blob) {
+        Ok(file) => Ok(file),
+        Err(err) => {
+            #[cfg(target_os = "linux")]
+            if err.kind() == io::ErrorKind::PermissionDenied
+                || err.kind() == io::ErrorKind::InvalidInput
+            {
+                // O_NOATIME requires ownership on Linux; fall back to a normal
+                // readable open rather than rejecting a readable store.
+                return File::open(blob);
+            }
+            Err(err)
+        }
+    }
+}
+
+/// Fail closed when the platform or mount options are known not to maintain
+/// access times, because an atime ranking would then be arbitrary.
+#[cfg(windows)]
+fn platform_atime_reason(_cache: &Path) -> Option<String> {
+    Some(
+        "this platform disables filesystem access-time updates by default, so atime recency is not trustworthy"
+            .to_string(),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn platform_atime_reason(cache: &Path) -> Option<String> {
+    let mountinfo = match fs::read("/proc/self/mountinfo") {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            return Some(format!(
+                "cannot read /proc/self/mountinfo to verify access-time mount options: {}",
+                err
+            ));
+        }
+    };
+    noatime_mount_reason(cache, &String::from_utf8_lossy(&mountinfo))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn platform_atime_reason(_cache: &Path) -> Option<String> {
+    None
+}
+
+/// Longest-prefix mount lookup over Linux mountinfo. Any `noatime` mount option
+/// or missing/unknown mount entry fails closed.
+#[cfg(target_os = "linux")]
+fn noatime_mount_reason(cache: &Path, mountinfo: &str) -> Option<String> {
+    let mut best: Option<(String, bool)> = None;
+    for line in mountinfo.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 10 {
+            continue;
+        }
+        let separator = match fields.iter().skip(6).position(|field| *field == "-") {
+            Some(index) => index + 6,
+            None => continue,
+        };
+        let super_options = match fields.get(separator + 3) {
+            Some(options) => *options,
+            None => continue,
+        };
+        let mount_point = unescape_mountinfo_field(fields[4]);
+        let mount_path = Path::new(&mount_point);
+        if !cache.starts_with(mount_path) {
+            continue;
+        }
+        let noatime = fields[5].split(',').any(|option| option == "noatime")
+            || super_options.split(',').any(|option| option == "noatime");
+        let better = best.as_ref().is_none_or(|(current, _)| {
+            mount_path.components().count() > Path::new(current).components().count()
+        });
+        if better {
+            best = Some((mount_point, noatime));
+        }
+    }
+    match best {
+        Some((mount_point, true)) => Some(format!(
+            "store filesystem mount {} uses noatime; access times are not maintained",
+            mount_point
+        )),
+        Some((_, false)) => None,
+        None => Some(format!(
+            "no mount entry in /proc/self/mountinfo covers {}; cannot verify access-time support",
+            cache.display()
+        )),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn unescape_mountinfo_field(field: &str) -> String {
+    field
+        .replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
 }
 
 /// Blob location for cacache 13.x. `content_path` is private to the crate, so
@@ -1436,6 +1609,7 @@ mod tests {
     fn failed_stream_reports_an_error() {
         assert!(hash_copy(BrokenInput, io::sink()).is_err());
     }
+    #[cfg(not(windows))]
     #[test]
     fn read_only_gc_preview_protects_pins_and_uses_the_shared_recency_ranking() {
         let (temp, store) = fixture();
@@ -1526,6 +1700,135 @@ mod tests {
         path
     }
 
+    #[cfg(target_os = "linux")]
+    fn blob_for(store: &WallpaperStore, id: &str) -> PathBuf {
+        let metadata = cacache::metadata_sync(store.cache_dir(), id)
+            .expect("metadata lookup")
+            .expect("index row");
+        blob_path(&store.cache_dir(), &metadata.integrity)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn set_blob_times(store: &WallpaperStore, id: &str, accessed: u64, modified: u64) {
+        let blob = blob_for(store, id);
+        let file = OpenOptions::new()
+            .write(true)
+            .open(&blob)
+            .expect("open blob for timestamps");
+        let times = fs::FileTimes::new()
+            .set_accessed(UNIX_EPOCH + Duration::from_secs(accessed))
+            .set_modified(UNIX_EPOCH + Duration::from_secs(modified));
+        file.set_times(times).expect("set explicit timestamps");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn blob_times(store: &WallpaperStore, id: &str) -> (u64, u64) {
+        let meta = fs::metadata(blob_for(store, id)).expect("stat blob");
+        (
+            meta.accessed()
+                .expect("atime")
+                .duration_since(UNIX_EPOCH)
+                .expect("after epoch")
+                .as_secs(),
+            meta.modified()
+                .expect("mtime")
+                .duration_since(UNIX_EPOCH)
+                .expect("after epoch")
+                .as_secs(),
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn verification_reads_preserve_explicit_blob_atimes_and_ranking() {
+        let (dir, store) = temp_store();
+        let first = write_file(dir.path(), "a.bin", &[1u8; 1_000]);
+        let second = write_file(dir.path(), "b.bin", &[2u8; 1_000]);
+        let third = write_file(dir.path(), "c.bin", &[3u8; 1_000]);
+        let a = store.import_file(&first).expect("import a").content_id;
+        let b = store.import_file(&second).expect("import b").content_id;
+        let c = store.import_file(&third).expect("import c").content_id;
+        // effective = max(accessed, modified): b(300) > a(200) > c(150).
+        set_blob_times(&store, &a, 200, 100);
+        set_blob_times(&store, &b, 100, 300);
+        set_blob_times(&store, &c, 150, 150);
+
+        for _ in 0..3 {
+            assert_eq!(store.list().expect("verified list").len(), 3);
+            assert!(store.inspect(&a).is_ok());
+            let report = store.analyze_recency().expect("recency");
+            assert!(report.analyzable, "reason: {:?}", report.reason);
+            let order: Vec<&str> = report
+                .entries
+                .iter()
+                .map(|entry| entry.content_id.as_str())
+                .collect();
+            assert_eq!(order, vec![c.as_str(), a.as_str(), b.as_str()]);
+        }
+        assert_eq!(blob_times(&store, &a), (200, 100));
+        assert_eq!(blob_times(&store, &b), (100, 300));
+        assert_eq!(blob_times(&store, &c), (150, 150));
+
+        store
+            .set_policy(&policy_with(2_500, Vec::new()))
+            .expect("policy");
+        let preview = store.preview_gc(2_500, &[]).expect("preview");
+        assert_eq!(preview.suggested_candidates.len(), 1);
+        assert_eq!(preview.suggested_candidates[0].content_id, c);
+        let incoming = write_file(dir.path(), "d.bin", &[4u8; 1_000]);
+        let outcome = store.import_file_with_policy(&incoming).expect("admission");
+        assert_eq!(outcome.evicted.len(), 2);
+        assert_eq!(outcome.evicted[0].content_id, c);
+        assert_eq!(outcome.evicted[1].content_id, a);
+        assert_eq!(blob_times(&store, &b), (100, 300));
+        assert!(store.inspect(&b).is_ok());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn noatime_mounts_and_unknown_mounts_fail_closed() {
+        let mountinfo = concat!(
+            "1 0 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n",
+            "2 1 0:30 / /tmp rw,nosuid,noatime shared:2 - tmpfs none rw\n",
+            "3 2 0:31 / /tmp/ezw\\040store rw,relatime shared:3 - ext4 /dev/sdb1 rw\n",
+            "4 1 0:32 / /var/lib/ezw rw,nosuid shared:4 - ext4 /dev/sdc1 rw,noatime\n"
+        );
+        // Longest-prefix match: the nested relatime mount overrides /tmp.
+        assert!(noatime_mount_reason(Path::new("/tmp/ezw store/cache"), mountinfo).is_none());
+        let reason = noatime_mount_reason(Path::new("/tmp/other/cache"), mountinfo)
+            .expect("noatime mount detected");
+        assert!(reason.contains("noatime"));
+        // A superblock noatime option also fails closed.
+        assert!(noatime_mount_reason(Path::new("/var/lib/ezw/cache"), mountinfo).is_some());
+        // The relatime root mount stays analyzable.
+        assert!(noatime_mount_reason(Path::new("/home/user/store/cache"), mountinfo).is_none());
+        // A path without any covering mount entry fails closed.
+        let partial = "2 1 0:30 / /tmp rw,relatime shared:2 - tmpfs none rw\n";
+        assert!(noatime_mount_reason(Path::new("/srv/ezw/cache"), partial).is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_store_recency_fails_closed_without_reliable_atime() {
+        let (dir, store) = temp_store();
+        let first = write_file(dir.path(), "a.bin", &[1u8; 1_000]);
+        let second = write_file(dir.path(), "b.bin", &[2u8; 1_000]);
+        store.import_file(&first).expect("import a");
+        store.import_file(&second).expect("import b");
+        let report = store.analyze_recency().expect("recency report");
+        assert!(!report.analyzable);
+        assert!(report.reason.unwrap_or_default().contains("access-time"));
+        store
+            .set_policy(&policy_with(1_500, Vec::new()))
+            .expect("policy");
+        let third = write_file(dir.path(), "c.bin", &[3u8; 1_000]);
+        let err = store
+            .import_file_with_policy(&third)
+            .expect_err("windows must refuse to evict");
+        assert!(format!("{}", err).contains("refusing to evict"));
+        assert_eq!(store.list().expect("list").len(), 2);
+    }
+
     fn policy_with(max_bytes: u64, pinned: Vec<String>) -> StorePolicy {
         StorePolicy {
             schema_version: 1,
@@ -1602,6 +1905,7 @@ mod tests {
         assert_eq!(store.list().expect("list").len(), 2);
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn admission_evicts_the_least_recently_used_entry_first() {
         let (dir, store) = temp_store();
@@ -1647,6 +1951,7 @@ mod tests {
         assert!(store.inspect(&least_recent).is_err());
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn pinned_entries_survive_eviction_and_outrank_recency() {
         let (dir, store) = temp_store();
@@ -1676,6 +1981,7 @@ mod tests {
         assert!(store.inspect(&oldest_id).is_ok());
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn admission_refuses_when_every_unpinned_entry_is_pinned() {
         let (dir, store) = temp_store();
@@ -1821,6 +2127,7 @@ mod tests {
         found
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn eviction_writes_a_tombstone_and_reclaims_the_blob() {
         let (dir, store) = temp_store();
@@ -1904,6 +2211,7 @@ mod tests {
             err
         );
     }
+    #[cfg(not(windows))]
     #[test]
     fn gc_apply_deletes_the_least_recently_used_candidates() {
         let (dir, store) = temp_store();
@@ -1936,6 +2244,7 @@ mod tests {
         assert!(again.suggested_candidates.is_empty());
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn gc_keeps_policy_and_explicit_pins() {
         let (dir, store) = temp_store();

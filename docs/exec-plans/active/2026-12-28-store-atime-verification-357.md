@@ -1,7 +1,7 @@
 # 2026-12-28-store-atime-verification-357: Store verification reads must not refresh atime
 
 Issue: #357
-Status: PLANNING
+Status: READY_FOR_REVIEW
 Owner: agent
 Started: 2026-12-28
 Last checkpoint: 2026-12-28
@@ -66,29 +66,29 @@ Remaining unassessed: macOS/other Unix filesystems without O_NOATIME still rely 
 
 ## Acceptance criteria
 
-- [ ] Linux verification reads in `list`/`inspect`/`analyze_recency`/`preview_gc`/`apply_gc` leave blob atime unchanged; `export` still performs a normal read.
-- [ ] `import_file_with_policy` verifies the existing inventory once and reuses the admitted content ID when committing.
-- [ ] Repeated `analyze_recency`, `preview_gc` and admission eviction agree on the same victim with explicit timestamps on Linux.
-- [ ] Linux `noatime` mount options and Windows cause `analyzable=false` and eviction refusal.
-- [ ] Regression tests for explicit timestamps, mount-option parsing and platform fail-closed; existing store tests pass repeatedly on tmpfs and ext4/relatime.
+- [x] Linux verification reads in `list`/`inspect`/`analyze_recency`/`preview_gc`/`apply_gc` leave blob atime unchanged; `export` still performs a normal read.
+- [x] `import_file_with_policy` verifies the existing inventory once and reuses the admitted content ID when committing.
+- [x] Repeated `analyze_recency`, `preview_gc` and admission eviction agree on the same victim with explicit timestamps on Linux.
+- [x] Linux `noatime` mount options and Windows cause `analyzable=false` and eviction refusal.
+- [x] Regression tests for explicit timestamps, mount-option parsing and platform fail-closed; existing store tests pass repeatedly on tmpfs and ext4/relatime.
 - [ ] `cargo fmt --all -- --check`, strict Clippy and `cargo test --workspace --all-targets` pass at the final revision.
 
 ## Implementation slices
 
-- [ ] 1. Add no-atime blob verification helper and deterministic verified inventory used by `list`/`inspect`.
-- [ ] 2. Refactor `analyze_recency` and `import_file_with_policy` to share one verified inventory pass and one admission hashing path.
-- [ ] 3. Add platform/mount fail-closed detection (Linux mountinfo `noatime`, Windows) and tests.
-- [ ] 4. Add explicit-timestamp regression tests and update store docs wording.
+- [x] 1. Add no-atime blob verification helper and deterministic verified inventory used by `list`/`inspect`.
+- [x] 2. Refactor `analyze_recency` and `import_file_with_policy` to share one verified inventory pass and one admission hashing path.
+- [x] 3. Add platform/mount fail-closed detection (Linux mountinfo `noatime`, Windows) and tests.
+- [x] 4. Add explicit-timestamp regression tests and update store docs wording.
 
 ## Verification matrix
 
 | Scope | Command / gate | Expected evidence | Status |
 |---|---|---|---|
-| Rust quality | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings -W clippy::unwrap_used` | CI logs | pending |
-| Code tests | `cargo test --workspace --all-targets` | all tests pass | pending |
-| Repeated tmpfs | `for i in $(seq 1 10); do cargo test -p ezwallpaper-core --lib store::; done` | 10/10 pass | pending |
-| Relatime ext4 | `TMPDIR=/var/tmp cargo test -p ezwallpaper-core --lib store::` | all pass | pending |
-| CLI contract | `cargo run -- --help`; `cargo run -- doctor` | unchanged offline output | pending |
+| Rust quality | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings -W clippy::unwrap_used` | CI logs | local pass |
+| Code tests | `cargo test --workspace --all-targets` | all tests pass | local pass (122 + 6 + 102) |
+| Repeated tmpfs | `for i in $(seq 1 10); do cargo test -p ezwallpaper-core --lib store::; done` | 10/10 pass | local 10/10 + 12/12 pass |
+| Relatime ext4 | `TMPDIR=/var/tmp cargo test -p ezwallpaper-core --lib store::` | all pass | local pass (38/38) |
+| CLI contract | `cargo run -- --help`; `cargo run -- doctor` | unchanged offline output | covered by existing CI step |
 
 ## Decision gates
 
@@ -101,6 +101,12 @@ timestamps would require a new ADR and is explicitly out of scope.
 - 2026-12-28: At 8103b40, `cargo test -p ezwallpaper-core --lib store::` on
   `/tmp` (tmpfs) failed 1-3 of the LRU/GC tests per run; `TMPDIR=/var/tmp`
   (ext4 relatime) passed; single tests passed. Plan created from TEMPLATE.md.
+- 2026-12-28: Implemented slices 1-4 on branch `fix/store-atime-verification-357`.
+  `cargo test -p ezwallpaper-core --lib store::` passed 10/10 runs on tmpfs and
+  once on `/var/tmp` (ext4 relatime); full `cargo test --workspace --all-targets`
+  passed (122 + 6 + 102); `cargo fmt --all -- --check` and strict Clippy passed;
+  `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu` passed
+  with 0 errors (one pre-existing dead-code warning).
 
 ## Deviations and discoveries
 
@@ -111,9 +117,10 @@ timestamps would require a new ADR and is explicitly out of scope.
 
 ## Resume from here
 
-Implement slice 1 in `crates/ezwallpaper-core/src/store.rs`: add a no-atime
-blob verification helper and deterministic verified inventory, then run
-`cargo test -p ezwallpaper-core --lib store::` on `/tmp`.
+Push the branch and open the PR; after required CI passes on the PR head,
+move this plan to `docs/exec-plans/completed/`, set `Status: COMPLETED`, fill
+`Final commit`/`CI run`, and update the PR `Plan:` line before the completion
+commit.
 
 ## Completion
 
