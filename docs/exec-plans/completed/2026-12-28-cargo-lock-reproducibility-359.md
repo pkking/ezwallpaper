@@ -1,10 +1,10 @@
 # 2026-12-28-cargo-lock-reproducibility-359: Track Cargo.lock and enforce --locked builds
 
 Issue: #359
-Status: READY_FOR_REVIEW
+Status: COMPLETED
 Owner: agent
 Started: 2026-12-28
-Last checkpoint: 2026-12-28
+Last checkpoint: 2026-12-30
 
 ## Objective
 
@@ -64,7 +64,7 @@ Remaining unassessed: No physical or compositor evidence applies; external pinne
 - [x] Project cargo commands in `.github/workflows/ci.yml` use `--locked` (clippy, test, check, build, run), and release workflows use `--locked` for package/publish/install.
 - [x] `docs/architecture.md`, `AGENTS.md` and `.gitignore` reflect the tracked lockfile.
 - [x] `docs/agents/testing.md` documents the `--locked` commands and the `test-clock` simulated-clock command.
-- [ ] `cargo test --workspace --all-targets --locked`, the simulated-clock command, fmt and strict Clippy pass at the final revision.
+- [x] `cargo test --workspace --all-targets --locked`, the simulated-clock command, fmt and strict Clippy pass at the final revision.
 
 ## Implementation slices
 
@@ -99,6 +99,12 @@ workspace build, not a dependency or toolchain strategy change.
   atime flake from #358 reproduces until #358 merges); the feature-gated
   simulated-clock command passed with 2 tests. The base branch has no direct
   libc dependency; if #358 merges first, Cargo.lock must record that edge.
+- 2026-12-30: Final-head CI run 52755133527 passed at c51d564: Agent contract
+  self-tests, Agent plan integrity, Classify affected integration tests, M2/M3
+  source package validation, Rust quality, Rust tests and CLI smoke, Sway
+  headless visual E2E, Noctalia v5.2.1 + Sway dual-render E2E, Platform tests
+  (macos-latest, windows-latest). Plan archived in the implementation PR after
+  required checks passed.
 
 ## Deviations and discoveries
 
@@ -108,14 +114,14 @@ workspace build, not a dependency or toolchain strategy change.
 
 ## Resume from here
 
-Push the branch and open the PR; after required CI passes on the PR head,
-move this plan to `docs/exec-plans/completed/`, set `Status: COMPLETED`, fill
-`Final commit`/`CI run`, and update the PR `Plan:` line before the completion
-commit.
+No further implementation action: PR #360 final-head CI passed at c51d564 and
+the plan is archived. The completion commit only moves this plan to
+`docs/exec-plans/completed/` and updates its Completion evidence; if #358
+merges first, regenerate Cargo.lock for the direct libc edge before merging.
 
 ## Completion
 
-Final commit: pending
-CI run: pending
-E2E artifact: not applicable (build maintenance)
-Remaining unassessed items: pending
+Final commit: c51d5640872f67410563813bf9b868b2b3d7e197
+CI run: https://github.com/pkking/ezwallpaper/actions/runs/52755133527
+E2E artifact: not applicable (build maintenance; Sway headless visual E2E and Noctalia v5.2.1 + Sway dual-render E2E jobs passed)
+Remaining unassessed items: No physical or compositor evidence applies; external pinned wpaperd and Noctalia source builds keep their own independent locked recipes
