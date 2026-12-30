@@ -1,0 +1,123 @@
+# 2026-12-28-store-atime-verification-357: Store verification reads must not refresh atime
+
+Issue: #357
+Status: PLANNING
+Owner: agent
+Started: 2026-12-28
+Last checkpoint: 2026-12-28
+
+## Objective
+
+Make owned-store recency analysis rank by genuine blob access time instead of
+the verification read that checks the blob, and fail closed when the platform
+or mount options do not maintain access times (Linux `noatime`, Windows).
+
+## Goal alignment
+
+Epic: #60
+Goal: G-06
+Contribution type: USER_JOURNEY
+Gap: Opt-in store retention (Issue #57) ranks blobs by atime, but verification reads refresh that atime, so repeated recency/preview/admission calls can disagree and the LRU tests fail on strictatime/tmpfs; noatime mounts and Windows rank by write time instead of refusing.
+Before: At 8103b40 `analyze_recency` calls `list()` and `inspect()` (full blob reads) before sampling atime; `import_file_with_policy` runs the full verified inventory twice; `unmaintained_reason` only rejects a shared old access second.
+After: Linux verification opens blobs with O_NOATIME, keys are verified in deterministic order, `import_file_with_policy` verifies once, and recency analysis reports `analyzable=false` for Linux noatime mounts and Windows; preview, admission and repeated recency agree.
+Evidence plan: Offline `cargo test --workspace --all-targets`, `cargo fmt --check` and strict Clippy in required CI; explicit-timestamp regression tests run on the Ubuntu job; no compositor or physical-display evidence is claimed.
+Priority rationale: This fixes a deterministic-safety regression in already implemented G-06 store retention (ADR 0013) without changing its approved atime authority; it is smaller and lower risk than a new gate journey and must land before the retention behaviour is relied on.
+Remaining unassessed: macOS/other Unix filesystems without O_NOATIME still rely on the ADR 0013 atime limitation; no physical or compositor evidence applies.
+
+## Non-goals
+
+- No replacement of atime with application-recorded access timestamps; that
+  needs a new ADR per ADR 0013.
+- No change to CLI JSON schemas, policy file format, GC ordering contract or
+  `export` semantics.
+- No background collector, daemon, or automatic expiry.
+
+## Must-read context
+
+- `crates/ezwallpaper-core/src/store.rs` (`list`, `inspect`, `analyze_recency`,
+  `import_file_with_policy`, `unmaintained_reason`, `lru_order`).
+- `docs/adr/0013-owned-store-retention.md` (D3 atime authority, fail-closed
+  rule, Risks 1-3).
+- `docs/adr/0003-owned-content-store.md` (verified inventory contract).
+- `docs/architecture.md` owned-store paragraph; `docs/examples/store-gc-preview.md`.
+- `docs/agents/testing.md` required offline commands.
+
+## Current facts
+
+- Repository/head SHA: `8103b40d44be62b51c1d3e8de1a637ae649ada30` on `master`.
+- CI checks actually observed: `master` CI green at the pinned revision per
+  public runs; local reproduction below.
+- Supported platforms vs unassessed: Linux CI runs the store tests; Windows and
+  macOS run `cargo test --workspace --all-targets` in the platform matrix.
+- Existing behavior and limitations: on `/tmp` (tmpfs, strictatime) repeated
+  `cargo test -p ezwallpaper-core --lib store::` failed 1-3 tests per run
+  (`store.rs:1478`, `:1636`, `:1869`, `:1921`, `:1927`); single tests pass and
+  ext4/relatime passes. ADR 0013 Risks 3 records verification-read atime refresh.
+
+## Constraints and invariants
+
+- Preserve ADR 0013 D3: recency authority stays the CAS blob's filesystem atime,
+  ordered by `max(atime, mtime)` with content-ID tie-break.
+- Preserve verified inventory semantics (`validate_cache_index` + full SHA-256
+  blob verification) for every store operation that accounts bytes.
+- Never modify user exports, legacy directories or unmarked stores.
+- Fail closed rather than rank on untrustworthy timestamps.
+- No new network access, desktop side effects or credentials in tests.
+
+## Acceptance criteria
+
+- [ ] Linux verification reads in `list`/`inspect`/`analyze_recency`/`preview_gc`/`apply_gc` leave blob atime unchanged; `export` still performs a normal read.
+- [ ] `import_file_with_policy` verifies the existing inventory once and reuses the admitted content ID when committing.
+- [ ] Repeated `analyze_recency`, `preview_gc` and admission eviction agree on the same victim with explicit timestamps on Linux.
+- [ ] Linux `noatime` mount options and Windows cause `analyzable=false` and eviction refusal.
+- [ ] Regression tests for explicit timestamps, mount-option parsing and platform fail-closed; existing store tests pass repeatedly on tmpfs and ext4/relatime.
+- [ ] `cargo fmt --all -- --check`, strict Clippy and `cargo test --workspace --all-targets` pass at the final revision.
+
+## Implementation slices
+
+- [ ] 1. Add no-atime blob verification helper and deterministic verified inventory used by `list`/`inspect`.
+- [ ] 2. Refactor `analyze_recency` and `import_file_with_policy` to share one verified inventory pass and one admission hashing path.
+- [ ] 3. Add platform/mount fail-closed detection (Linux mountinfo `noatime`, Windows) and tests.
+- [ ] 4. Add explicit-timestamp regression tests and update store docs wording.
+
+## Verification matrix
+
+| Scope | Command / gate | Expected evidence | Status |
+|---|---|---|---|
+| Rust quality | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings -W clippy::unwrap_used` | CI logs | pending |
+| Code tests | `cargo test --workspace --all-targets` | all tests pass | pending |
+| Repeated tmpfs | `for i in $(seq 1 10); do cargo test -p ezwallpaper-core --lib store::; done` | 10/10 pass | pending |
+| Relatime ext4 | `TMPDIR=/var/tmp cargo test -p ezwallpaper-core --lib store::` | all pass | pending |
+| CLI contract | `cargo run -- --help`; `cargo run -- doctor` | unchanged offline output | pending |
+
+## Decision gates
+
+None: implementation stays inside the accepted ADR 0013 decision (atime
+authority and fail-closed rule). Replacing atime with application-recorded
+timestamps would require a new ADR and is explicitly out of scope.
+
+## Evidence log
+
+- 2026-12-28: At 8103b40, `cargo test -p ezwallpaper-core --lib store::` on
+  `/tmp` (tmpfs) failed 1-3 of the LRU/GC tests per run; `TMPDIR=/var/tmp`
+  (ext4 relatime) passed; single tests passed. Plan created from TEMPLATE.md.
+
+## Deviations and discoveries
+
+- ADR 0013 Risks 3 already records that verification reads refresh atime and
+  that the implementation cannot distinguish consumer access from its own
+  verification read; this plan mitigates the self-inflicted part where the
+  platform allows it and closes the known fail-open gaps.
+
+## Resume from here
+
+Implement slice 1 in `crates/ezwallpaper-core/src/store.rs`: add a no-atime
+blob verification helper and deterministic verified inventory, then run
+`cargo test -p ezwallpaper-core --lib store::` on `/tmp`.
+
+## Completion
+
+Final commit: pending
+CI run: pending
+E2E artifact: not applicable (offline store correctness)
+Remaining unassessed items: pending
