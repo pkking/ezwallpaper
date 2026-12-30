@@ -44,7 +44,7 @@ The same job renders assets that the real CLI derived from a local pool. `tests/
 - Core's initial asset check only validates existence and regular-file status. File format validation, path-safe provider downloads, sandboxing, cache history/retention and atomicity are future work.
 - External program availability alone is not a guarantee of a valid GUI session, compatible compositor or successful rendered wallpaper.
 - Ubuntu GitHub Actions compile/tests and offline CLI smoke are distinct from Windows/macOS/Linux-desktop integration evidence.
-- Keep old CLI flags functioning. Cargo.lock is not committed yet and dependency resolution is not fully pinned.
+- Keep old CLI flags functioning. Cargo.lock is tracked and project CI/release Cargo commands run with `--locked`, so workspace dependency resolution is pinned.
 
 5. `ezwallpaper --dir <directory> list [--json]`: enumerate direct regular files matching image-like extensions (no network or wallpaper setter) and optionally emit JSON v1.
 6. `ezwallpaper [source flags] fetch [--json]`: request one source wallpaper and return its local asset manifest without setting desktop. External consumers should prefer this over legacy fetch-and-apply.

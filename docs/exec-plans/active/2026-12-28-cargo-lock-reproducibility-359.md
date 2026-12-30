@@ -1,7 +1,7 @@
 # 2026-12-28-cargo-lock-reproducibility-359: Track Cargo.lock and enforce --locked builds
 
 Issue: #359
-Status: PLANNING
+Status: READY_FOR_REVIEW
 Owner: agent
 Started: 2026-12-28
 Last checkpoint: 2026-12-28
@@ -60,26 +60,26 @@ Remaining unassessed: No physical or compositor evidence applies; external pinne
 
 ## Acceptance criteria
 
-- [ ] `Cargo.lock` is tracked at the repository root and resolves the current workspace.
-- [ ] Project cargo commands in `.github/workflows/ci.yml` use `--locked` (clippy, test, check, build, run), and release workflows use `--locked` for package/publish/install.
-- [ ] `docs/architecture.md`, `AGENTS.md` and `.gitignore` reflect the tracked lockfile.
-- [ ] `docs/agents/testing.md` documents the `--locked` commands and the `test-clock` simulated-clock command.
+- [x] `Cargo.lock` is tracked at the repository root and resolves the current workspace.
+- [x] Project cargo commands in `.github/workflows/ci.yml` use `--locked` (clippy, test, check, build, run), and release workflows use `--locked` for package/publish/install.
+- [x] `docs/architecture.md`, `AGENTS.md` and `.gitignore` reflect the tracked lockfile.
+- [x] `docs/agents/testing.md` documents the `--locked` commands and the `test-clock` simulated-clock command.
 - [ ] `cargo test --workspace --all-targets --locked`, the simulated-clock command, fmt and strict Clippy pass at the final revision.
 
 ## Implementation slices
 
-- [ ] 1. Generate and commit Cargo.lock; add --locked to workflow Cargo commands.
-- [ ] 2. Update architecture, AGENTS, gitignore and testing docs.
-- [ ] 3. Verify locked workspace tests and simulated-clock command locally.
+- [x] 1. Generate and commit Cargo.lock; add --locked to workflow Cargo commands.
+- [x] 2. Update architecture, AGENTS, gitignore and testing docs.
+- [x] 3. Verify locked workspace tests and simulated-clock command locally.
 
 ## Verification matrix
 
 | Scope | Command / gate | Expected evidence | Status |
 |---|---|---|---|
-| Rust quality | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings -W clippy::unwrap_used` | CI logs | pending |
-| Code tests | `cargo test --workspace --all-targets --locked` | all tests pass | pending |
-| Simulated clock | `cargo test --locked --features test-clock --test rotation_simulated_clock_cli -- --nocapture` | integration tests run and pass | pending |
-| CLI contract | `cargo run --locked -- --help`; `cargo run --locked -- doctor` | unchanged offline output | pending |
+| Rust quality | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings -W clippy::unwrap_used` | CI logs | local pass |
+| Code tests | `cargo test --workspace --all-targets --locked` | all tests pass | local pass with `TMPDIR=/var/tmp` (ext4 relatime) |
+| Simulated clock | `cargo test --locked --features test-clock --test rotation_simulated_clock_cli -- --nocapture` | integration tests run and pass | local pass (2 tests) |
+| CLI contract | `cargo run --locked -- --help`; `cargo run --locked -- doctor` | unchanged offline output | covered by existing CI step |
 
 ## Decision gates
 
@@ -91,6 +91,14 @@ workspace build, not a dependency or toolchain strategy change.
 - 2026-12-28: At 8103b40 `git ls-files Cargo.lock` is empty; `.gitignore:3`
   says Cargo.lock should be tracked; `docs/architecture.md` records it is not
   committed. Plan created from TEMPLATE.md.
+- 2026-12-28: Committed generated Cargo.lock, added --locked to project Cargo
+  commands in ci.yml/release workflows, updated docs and .gitignore.
+  `cargo fmt --all -- --check` and strict Clippy `--locked` passed;
+  `cargo test --workspace --all-targets --locked` passed with
+  `TMPDIR=/var/tmp` (ext4 relatime; on `/tmp` tmpfs the pre-existing store
+  atime flake from #358 reproduces until #358 merges); the feature-gated
+  simulated-clock command passed with 2 tests. The base branch has no direct
+  libc dependency; if #358 merges first, Cargo.lock must record that edge.
 
 ## Deviations and discoveries
 
@@ -100,8 +108,10 @@ workspace build, not a dependency or toolchain strategy change.
 
 ## Resume from here
 
-Run `cargo test --workspace --all-targets --locked` and the simulated-clock
-command after the workflow/doc edits, then push the branch and open the PR.
+Push the branch and open the PR; after required CI passes on the PR head,
+move this plan to `docs/exec-plans/completed/`, set `Status: COMPLETED`, fill
+`Final commit`/`CI run`, and update the PR `Plan:` line before the completion
+commit.
 
 ## Completion
 

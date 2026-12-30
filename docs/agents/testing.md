@@ -6,13 +6,20 @@ Run from repository root, using the toolchain chosen in the current CI workflow:
 
     python3 -m unittest discover -s tests -p 'test_agent_plan.py' -v
     cargo fmt --all -- --check
-    cargo clippy --workspace --all-targets --all-features -- -D warnings -W clippy::unwrap_used
-    cargo test --workspace --all-targets --verbose
-    cargo run -- --help
-    cargo run -- --version
-    cargo run -- doctor
+    cargo clippy --workspace --all-targets --all-features --locked -- -D warnings -W clippy::unwrap_used
+    cargo test --workspace --all-targets --verbose --locked
+    cargo test --locked --features test-clock --test rotation_simulated_clock_cli -- --nocapture
+    cargo run --locked -- --help
+    cargo run --locked -- --version
+    cargo run --locked -- doctor
 
 Never describe a command as passing unless its exit code and tested revision are known.
+
+`tests/rotation_simulated_clock_cli.rs` is gated by
+`#![cfg(all(feature = "test-clock", target_os = "linux"))]`. A plain
+`cargo test --workspace --all-targets --locked` reports zero tests for that
+file; the explicit `--features test-clock` command above runs it. CI runs both
+the default workspace suite and the simulated-clock command.
 
 ## CI jobs and contracts
 
@@ -20,7 +27,7 @@ Never describe a command as passing unless its exit code and tested revision are
 - Agent contract self-tests: negative and positive offline unit tests for the plan validator, no GitHub token needed.
 - Rust quality: existing strict fmt and Clippy gates remain enforced; no warning allowlists introduced for convenience.
 - Rust tests and CLI smoke: Rust tests plus offline --help, --version, and invalid backend rejection, without a real network call, Pexels token or wallpaper mutation. These are CLI contract tests, **not** evidence of successful wallpaper setting.
-- Platform tests (windows-latest), Platform tests (macos-latest): GitHub-hosted OS-specific `cargo test --workspace --all-targets` and `cargo run --quiet -- doctor`. Both run headlessly without changing any wallpaper. Their passing results establish native workspace compilation and offline unit/diagnostics only, **not** interactive desktop integration. These matrix jobs consume additional GitHub Actions runner minutes.
+- Platform tests (windows-latest), Platform tests (macos-latest): GitHub-hosted OS-specific `cargo test --workspace --all-targets --locked` and `cargo run --locked --quiet -- doctor`. Both run headlessly without changing any wallpaper. Their passing results establish native workspace compilation and offline unit/diagnostics only, **not** interactive desktop integration. These matrix jobs consume additional GitHub Actions runner minutes.
 
 Expected logs are uploaded as an artifact on failure as well as success. Uploads are useful for diagnosis; their presence alone is not proof of success.
 

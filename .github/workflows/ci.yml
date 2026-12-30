@@ -208,7 +208,7 @@ jobs:
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy (keep original strict checks)
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings -W clippy::unwrap_used
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings -W clippy::unwrap_used
 
   rust-tests:
     name: Rust tests and CLI smoke
@@ -226,20 +226,20 @@ jobs:
         run: |
           mkdir -p artifacts/ci
           set -o pipefail
-          cargo test --workspace --all-targets --verbose 2>&1 | tee artifacts/ci/cargo-test.log
+          cargo test --workspace --all-targets --verbose --locked 2>&1 | tee artifacts/ci/cargo-test.log
       - name: Deterministic simulated-clock CLI subprocess integration
         shell: bash
         run: |
           set -o pipefail
-          cargo test --features test-clock --test rotation_simulated_clock_cli -- --nocapture 2>&1 | tee artifacts/ci/simulated-clock-cli.log
+          cargo test --locked --features test-clock --test rotation_simulated_clock_cli -- --nocapture 2>&1 | tee artifacts/ci/simulated-clock-cli.log
       - name: Verify headless core independently
-        run: cargo check -p ezwallpaper-core
+        run: cargo check --locked -p ezwallpaper-core
       - name: Offline CLI acceptance
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p artifacts/ci
-          cargo build --bin ezwallpaper
+          cargo build --locked --bin ezwallpaper
           # End-to-end Core manifest -> CLI apply -> isolated fake desktop commands.
           # Stub-only PATH guarantees this test cannot invoke host GUI setters.
           python3 -m unittest discover -s tests -p 'test_desktop_adapter_contract.py' -v 2>&1 | tee artifacts/ci/desktop-adapter-contract.log
@@ -381,7 +381,7 @@ jobs:
       - name: Verify derived-asset framebuffer checker without a compositor
         run: python3 -m unittest discover -s tests -p 'test_sway_g06_helpers.py' -v
       - name: Build actual ezwallpaper CLI
-        run: cargo build --bin ezwallpaper
+        run: cargo build --locked --bin ezwallpaper
       - name: Observe actual composited Sway wallpaper
         run: |
           set -euo pipefail
@@ -556,7 +556,7 @@ jobs:
         with:
           toolchain: nightly
       - name: Compile real ezwallpaper CLI
-        run: cargo build --bin ezwallpaper
+        run: cargo build --locked --bin ezwallpaper
       - name: Fingerprint pinned Noctalia build and ABI
         id: noctalia_key
         shell: bash
@@ -815,6 +815,6 @@ jobs:
           toolchain: nightly
       - uses: Swatinem/rust-cache@v2
       - name: Headless portable workspace tests
-        run: cargo test --workspace --all-targets
+        run: cargo test --workspace --all-targets --locked
       - name: Offline CLI diagnosis (never applies a wallpaper)
-        run: cargo run --quiet -- doctor
+        run: cargo run --locked --quiet -- doctor

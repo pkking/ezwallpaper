@@ -1,4 +1,4 @@
 /target
 **/*.rs.bk
-# Cargo.lock should be tracked for reproducible binary builds.
+# Cargo.lock is tracked for reproducible binary builds.
 .cargo-ok
