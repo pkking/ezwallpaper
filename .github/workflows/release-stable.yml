@@ -69,17 +69,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check both crate source packages without publishing
         run: |
-          cargo package -p ezwallpaper-core --list --allow-dirty
-          cargo package -p ezwallpaper --list --allow-dirty
+          cargo package --locked -p ezwallpaper-core --list --allow-dirty
+          cargo package --locked -p ezwallpaper --list --allow-dirty
       - name: Validate Core package without crates.io upload
-        run: cargo publish --dry-run -p ezwallpaper-core --allow-dirty
+        run: cargo publish --dry-run --locked -p ezwallpaper-core --allow-dirty
       - name: Clean-root source install and CLI smoke
         shell: bash
         run: |
           set -euo pipefail
           install_root="$RUNNER_TEMP/ezwallpaper-stable-install"
           mkdir -p "$install_root"
-          cargo install --path . --root "$install_root"
+          cargo install --locked --path . --root "$install_root"
           "$install_root/bin/ezwallpaper" --version | grep -F '0.3.0'
           "$install_root/bin/ezwallpaper" --help >/dev/null
 

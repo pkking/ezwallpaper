@@ -16,7 +16,7 @@ This is the authoritative map for coding agents, not a substitute for inspecting
 - Store imports are copy-only; managed store roots must be explicitly initialized and exports must never overwrite original user files. Do not add deletion or auto-import without a new approved ADR.
 - Validate paths, URLs and external responses at their boundaries. Do not allow an external image name to escape a configured download directory; make any new network tests deterministic with fixtures.
 - OS/DE support includes native APIs and well-defined external ecosystem tools. Distinguish implemented adapters from validated desktop outcomes. Platform compatibility must be established by evidence. README currently reports manual Windows 10/11 usage; Linux CI compilation does not prove successful wallpaper setting on Windows, macOS or Wayland.
-- Existing limitations (including unwraps, error handling and absent Cargo.lock) are not evidence of supported behavior. Do not silently rewrite unrelated code to clean up the baseline.
+- Existing limitations (including unwraps and error handling) are not evidence of supported behavior. Do not silently rewrite unrelated code to clean up the baseline.
 
 ## Mandatory workflow
 1. Inspect repository, Issue, tests and current PR/CI status.
