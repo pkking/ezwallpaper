@@ -50,5 +50,10 @@ The report fields are `status` (`READ_ONLY_GC_PREVIEW` or `GC_APPLIED`),
 explicit/policy pins are considered. Rotation does not read from the store and
 many filesystems (`relatime`, `noatime`, NTFS) do not maintain access times, so
 recency can be wrong for content that is actually in use. ADR 0013 records
-this as an accepted limitation. Unknown external consumer references and
+this as an accepted limitation. On Linux the verification reads of `list`,
+`inspect`, `store recency` and `store gc` open blobs with `O_NOATIME`, so they
+do not raise the atime they rank by; `export` still updates it. Recency analysis
+fails closed (`analyzable=false`, deletion refused) when the store filesystem
+is mounted `noatime` on Linux or when running on Windows, where access-time
+updates are disabled by default. Unknown external consumer references and
 anything outside this store are never protected by this command.
