@@ -4,7 +4,7 @@ Issue: #357
 Status: COMPLETED
 Owner: agent
 Started: 2026-12-28
-Last checkpoint: 2026-12-30
+Last checkpoint: 2026-12-31
 
 ## Objective
 
@@ -114,6 +114,26 @@ timestamps would require a new ADR and is explicitly out of scope.
   cancelled once in the GitHub runner queue and passed on rerun). Plan archived
   in the implementation PR after required checks passed.
 
+- 2026-12-31: Independent review on PR #358 (head 96c4561) reproduced two gaps:
+  (1) `noatime_mount_reason` used strict `>` for mount-point component depth, so
+  for stacked/over-mounted paths with the same mount point it kept the covered
+  bottom row instead of the later active row (fail-open when bottom is relatime
+  and top is noatime); (2) 7 `#[cfg(not(windows))]` LRU/GC tests plus
+  `verification_reads_preserve_explicit_blob_atimes_and_ranking` failed when
+  `TMPDIR` was on a Linux `noatime` mount (reproduced: 8 failed, 30 passed in
+  `unshare -rm` with `noatime` tmpfs). Fixed by using `>=` (later equal-depth
+  mountinfo entry wins), gating those tests with `require_atime_or_skip` based
+  on `platform_atime_reason`, adding stacked-mount parser cases and a runtime
+  fail-closed test for unanalysable atime mounts, and syncing ADR 0013 Risks 1/3
+  with `open_blob_for_verification` (`O_NOATIME` with fallback). Verified:
+  `cargo fmt --all -- --check`, strict Clippy (`-D warnings -W
+  clippy::unwrap_used`), `cargo test --workspace --all-targets` (122 + 6 + 103
+  passed), `cargo check --workspace --all-targets --target
+  x86_64-pc-windows-gnu`, and mount-namespace runs on (A) plain `noatime`
+  `TMPDIR`, (B) stacked bottom `relatime` + top `noatime`, and (C) stacked
+  bottom `noatime` + top `relatime` all passed (39/39 store tests each; A/B skip
+  the 8 atime-dependent tests and exercise the runtime fail-closed test).
+
 ## Deviations and discoveries
 
 - ADR 0013 Risks 3 already records that verification reads refresh atime and
@@ -123,9 +143,11 @@ timestamps would require a new ADR and is explicitly out of scope.
 
 ## Resume from here
 
-No further implementation action: PR #358 final-head CI passed at 17a78c2 and
-the plan is archived. The completion commit only moves this plan to
-`docs/exec-plans/completed/` and updates its Completion evidence.
+Review follow-up on PR #358 addresses the stacked-mount tie-break and
+noatime-`TMPDIR` test findings above. Confirm required CI passes on the review
+fix head, record the verified revision and CI run under Completion, and leave
+merge to the maintainer (store code and ADR changes are outside the docs+tests
+auto-merge allowlist).
 
 ## Completion
 

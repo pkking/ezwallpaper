@@ -937,8 +937,10 @@ fn platform_atime_reason(_cache: &Path) -> Option<String> {
     None
 }
 
-/// Longest-prefix mount lookup over Linux mountinfo. Any `noatime` mount option
-/// or missing/unknown mount entry fails closed.
+/// Longest-prefix mount lookup over Linux mountinfo. On equal path depth the
+/// later entry wins because stacked/over-mounted paths keep their covered row
+/// earlier in mountinfo. Any `noatime` mount option or missing/unknown mount
+/// entry fails closed.
 #[cfg(target_os = "linux")]
 fn noatime_mount_reason(cache: &Path, mountinfo: &str) -> Option<String> {
     let mut best: Option<(String, bool)> = None;
@@ -963,7 +965,7 @@ fn noatime_mount_reason(cache: &Path, mountinfo: &str) -> Option<String> {
         let noatime = fields[5].split(',').any(|option| option == "noatime")
             || super_options.split(',').any(|option| option == "noatime");
         let better = best.as_ref().is_none_or(|(current, _)| {
-            mount_path.components().count() > Path::new(current).components().count()
+            mount_path.components().count() >= Path::new(current).components().count()
         });
         if better {
             best = Some((mount_point, noatime));
@@ -1609,10 +1611,23 @@ mod tests {
     fn failed_stream_reports_an_error() {
         assert!(hash_copy(BrokenInput, io::sink()).is_err());
     }
+    /// Skip LRU tests when the host mount or platform cannot maintain atime and
+    /// the runtime intentionally fails closed (for example Linux `noatime`).
+    fn require_atime_or_skip(store: &WallpaperStore) -> bool {
+        if let Some(reason) = platform_atime_reason(&store.cache_dir()) {
+            eprintln!("skipping atime-dependent store test: {}", reason);
+            return false;
+        }
+        true
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn read_only_gc_preview_protects_pins_and_uses_the_shared_recency_ranking() {
         let (temp, store) = fixture();
+        if !require_atime_or_skip(&store) {
+            return;
+        }
         let files = [
             ("small", b"12".as_slice()),
             ("medium", b"1234".as_slice()),
@@ -1742,6 +1757,9 @@ mod tests {
     #[test]
     fn verification_reads_preserve_explicit_blob_atimes_and_ranking() {
         let (dir, store) = temp_store();
+        if !require_atime_or_skip(&store) {
+            return;
+        }
         let first = write_file(dir.path(), "a.bin", &[1u8; 1_000]);
         let second = write_file(dir.path(), "b.bin", &[2u8; 1_000]);
         let third = write_file(dir.path(), "c.bin", &[3u8; 1_000]);
@@ -1805,6 +1823,52 @@ mod tests {
         // A path without any covering mount entry fails closed.
         let partial = "2 1 0:30 / /tmp rw,relatime shared:2 - tmpfs none rw\n";
         assert!(noatime_mount_reason(Path::new("/srv/ezw/cache"), partial).is_some());
+
+        // Stacked mounts at the same mount point keep both rows in mountinfo,
+        // bottom first and active top mount last; the later row must win.
+        let bottom_relatime_top_noatime = concat!(
+            "1 0 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n",
+            "5 1 0:33 / /srv/stack rw,relatime - tmpfs tmpfs rw\n",
+            "6 1 0:34 / /srv/stack rw,noatime - tmpfs tmpfs rw\n"
+        );
+        let bottom_noatime_top_relatime = concat!(
+            "1 0 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n",
+            "5 1 0:33 / /srv/stack rw,noatime - tmpfs tmpfs rw\n",
+            "6 1 0:34 / /srv/stack rw,relatime - tmpfs tmpfs rw\n"
+        );
+        assert!(
+            noatime_mount_reason(Path::new("/srv/stack/cache"), bottom_relatime_top_noatime)
+                .is_some()
+        );
+        assert!(
+            noatime_mount_reason(Path::new("/srv/stack/cache"), bottom_noatime_top_relatime)
+                .is_none()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn recency_fails_closed_when_platform_atime_is_unavailable() {
+        let (dir, store) = temp_store();
+        let first = write_file(dir.path(), "a.bin", &[1u8; 1_000]);
+        let second = write_file(dir.path(), "b.bin", &[2u8; 1_000]);
+        store.import_file(&first).expect("import a");
+        store.import_file(&second).expect("import b");
+        let Some(reason) = platform_atime_reason(&store.cache_dir()) else {
+            return;
+        };
+        let report = store.analyze_recency().expect("recency report");
+        assert!(!report.analyzable);
+        assert_eq!(report.reason.as_deref(), Some(reason.as_str()));
+        store
+            .set_policy(&policy_with(1_500, Vec::new()))
+            .expect("policy");
+        let third = write_file(dir.path(), "c.bin", &[3u8; 1_000]);
+        let err = store
+            .import_file_with_policy(&third)
+            .expect_err("unanalysable atime must refuse eviction");
+        assert!(format!("{}", err).contains("refusing to evict"));
+        assert_eq!(store.list().expect("list").len(), 2);
     }
 
     #[cfg(windows)]
@@ -1909,6 +1973,9 @@ mod tests {
     #[test]
     fn admission_evicts_the_least_recently_used_entry_first() {
         let (dir, store) = temp_store();
+        if !require_atime_or_skip(&store) {
+            return;
+        }
         let first = write_file(dir.path(), "a.bin", &[1u8; 1_000]);
         let second = write_file(dir.path(), "b.bin", &[2u8; 1_000]);
         let third = write_file(dir.path(), "c.bin", &[3u8; 1_000]);
@@ -1955,6 +2022,9 @@ mod tests {
     #[test]
     fn pinned_entries_survive_eviction_and_outrank_recency() {
         let (dir, store) = temp_store();
+        if !require_atime_or_skip(&store) {
+            return;
+        }
         let oldest = write_file(dir.path(), "a.bin", &[1u8; 1_000]);
         let middle = write_file(dir.path(), "b.bin", &[2u8; 1_000]);
         let newest = write_file(dir.path(), "c.bin", &[3u8; 1_000]);
@@ -1985,6 +2055,9 @@ mod tests {
     #[test]
     fn admission_refuses_when_every_unpinned_entry_is_pinned() {
         let (dir, store) = temp_store();
+        if !require_atime_or_skip(&store) {
+            return;
+        }
         let first = write_file(dir.path(), "a.bin", &[1u8; 1_000]);
         let second = write_file(dir.path(), "b.bin", &[2u8; 1_000]);
         let first_id = store.import_file(&first).expect("import a").content_id;
@@ -2131,6 +2204,9 @@ mod tests {
     #[test]
     fn eviction_writes_a_tombstone_and_reclaims_the_blob() {
         let (dir, store) = temp_store();
+        if !require_atime_or_skip(&store) {
+            return;
+        }
         let first = write_file(dir.path(), "a.bin", &[1u8; 1_000]);
         let second = write_file(dir.path(), "b.bin", &[2u8; 1_000]);
         let third = write_file(dir.path(), "c.bin", &[3u8; 1_000]);
@@ -2215,6 +2291,9 @@ mod tests {
     #[test]
     fn gc_apply_deletes_the_least_recently_used_candidates() {
         let (dir, store) = temp_store();
+        if !require_atime_or_skip(&store) {
+            return;
+        }
         let first = write_file(dir.path(), "a.bin", &[1u8; 1_000]);
         let second = write_file(dir.path(), "b.bin", &[2u8; 1_000]);
         let third = write_file(dir.path(), "c.bin", &[3u8; 1_000]);
@@ -2248,6 +2327,9 @@ mod tests {
     #[test]
     fn gc_keeps_policy_and_explicit_pins() {
         let (dir, store) = temp_store();
+        if !require_atime_or_skip(&store) {
+            return;
+        }
         let first = write_file(dir.path(), "a.bin", &[1u8; 1_000]);
         let second = write_file(dir.path(), "b.bin", &[2u8; 1_000]);
         let third = write_file(dir.path(), "c.bin", &[3u8; 1_000]);
