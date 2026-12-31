@@ -143,15 +143,15 @@ timestamps would require a new ADR and is explicitly out of scope.
 
 ## Resume from here
 
-Review follow-up on PR #358 addresses the stacked-mount tie-break and
-noatime-`TMPDIR` test findings above. Confirm required CI passes on the review
-fix head, record the verified revision and CI run under Completion, and leave
-merge to the maintainer (store code and ADR changes are outside the docs+tests
-auto-merge allowlist).
+No further implementation action: review follow-up fixes are verified at
+9b7e6c65cb6f97e43098535623b9a242c6671f5d with all required CI checks green.
+The final plan-evidence commit on PR #358 must also pass required checks;
+merge remains with the maintainer (store code and ADR changes are outside the
+docs+tests auto-merge allowlist).
 
 ## Completion
 
-Final commit: 17a78c20f075bbe0eb4241c401603ce874377159
-CI run: https://github.com/pkking/ezwallpaper/actions/runs/52754855517
+Final commit: 9b7e6c65cb6f97e43098535623b9a242c6671f5d
+CI run: https://github.com/pkking/ezwallpaper/actions/runs/52940489648
 E2E artifact: not applicable (offline store correctness; Sway headless visual E2E job passed)
 Remaining unassessed items: macOS and other Unix filesystems without O_NOATIME still rely on the documented ADR 0013 atime approximation; Windows runtime behaviour is compile-checked and covered by a platform-gated unit test, not executed on Linux
